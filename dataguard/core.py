@@ -1,0 +1,177 @@
+"""Data quality summaries and distribution comparison for CSV datasets."""
+from __future__ import annotations
+
+import csv
+import math
+from bisect import bisect_right
+from collections import Counter
+from pathlib import Path
+from statistics import median
+from typing import Iterable, Mapping
+
+Row = Mapping[str, str | None]
+MISSING = {"", "na", "n/a", "null", "none", "nan"}
+
+
+def read_csv(path: str | Path) -> tuple[list[str], list[dict]]:
+    """Read a UTF-8 CSV with a unique, nonempty header and well-formed rows."""
+    with open(path, encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        fields = reader.fieldnames or []
+        if not fields or any(not name.strip() for name in fields):
+            raise ValueError(f"{path}: missing or empty column header")
+        if len(set(fields)) != len(fields):
+            raise ValueError(f"{path}: duplicate column headers")
+        rows = []
+        for row in reader:
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"{path}: inconsistent field count at line {reader.line_num}")
+            rows.append(row)
+        return fields, rows
+
+
+def _missing(value: str | None) -> bool:
+    return value is None or value.strip().casefold() in MISSING
+
+
+def _number(value: str) -> float | None:
+    try:
+        n = float(value)
+        return n if math.isfinite(n) else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _nonmissing(rows: list[Row], field: str) -> list[str]:
+    return [v.strip() for row in rows if not _missing(v := row.get(field))]
+
+
+def _ratio(n: int, total: int) -> float:
+    return n / total if total else 0.0
+
+
+def analyze(fields: Iterable[str], rows: Iterable[Row]) -> dict:
+    """Summarize missingness, duplicate rows, uniqueness and inferred types."""
+    fields, rows = list(fields), list(rows)
+    columns = {}
+    for field in fields:
+        vals = _nonmissing(rows, field)
+        nums = [_number(v) for v in vals]
+        numeric = bool(vals) and all(n is not None for n in nums)
+        item = {
+            "type": "numeric" if numeric else "categorical" if vals else "unknown",
+            "missing_count": len(rows) - len(vals),
+            "missing_rate": _ratio(len(rows) - len(vals), len(rows)),
+            "unique_count": len(set(vals)),
+        }
+        if numeric:
+            item.update(min=min(nums), median=median(nums), max=max(nums))
+        columns[field] = item
+    signatures = {tuple(row.get(field) for field in fields) for row in rows}
+    return {
+        "row_count": len(rows),
+        "column_count": len(fields),
+        "duplicate_row_count": len(rows) - len(signatures),
+        "columns": columns,
+    }
+
+
+def _js(left: list[int], right: list[int]) -> float | None:
+    """Jensen-Shannon divergence in bits; bound [0, 1], None for empty sample."""
+    lsum, rsum = sum(left), sum(right)
+    if not lsum or not rsum:
+        return None
+    score = 0.0
+    for a, b in zip(left, right):
+        p, q = a / lsum, b / rsum
+        m = (p + q) / 2
+        if p:
+            score += 0.5 * p * math.log2(p / m)
+        if q:
+            score += 0.5 * q * math.log2(q / m)
+    return min(1.0, max(0.0, score))
+
+
+def _numeric_bins(values: list[float], count: int) -> list[float]:
+    """Unique reference quantiles, plus a constant-reference split if needed."""
+    vals = sorted(values)
+    if not vals:
+        return []
+    if vals[0] == vals[-1]:
+        # Distinguish values below, equal to, and above a constant reference.
+        x = vals[0]
+        upper = math.nextafter(x, math.inf)
+        return [x, upper] if math.isfinite(upper) else [x]
+    edges = {vals[0], vals[-1]}
+    for i in range(1, count):
+        # bisect_right uses half-open bins; keep observed reference values.
+        edges.add(vals[(len(vals) - 1) * i // count])
+    return sorted(edges)
+
+
+def _numeric_hist(values: list[float], edges: list[float]) -> list[int]:
+    counts = [0] * (len(edges) + 1)
+    for value in values:
+        counts[bisect_right(edges, value)] += 1
+    return counts
+
+
+def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
+            current_fields: Iterable[str], current_rows: Iterable[Row],
+            *, bins: int = 10, threshold: float = 0.1) -> dict:
+    """Compare shared features with Jensen-Shannon divergence.
+
+    Numeric distributions use reference-derived bins; categorical distributions
+    use the union of observed categories. Missing values are separately tracked.
+    A reference-numeric field with current non-numeric entries reports an
+    invalid fraction and ignores those entries in the distribution comparison.
+    The score is a descriptive heuristic, not a significance test.
+    """
+    if not 2 <= bins <= 100:
+        raise ValueError("bins must be in [2, 100]")
+    if not math.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise ValueError("threshold must be in [0, 1]")
+    rf, cf = list(reference_fields), list(current_fields)
+    rr, cr = list(reference_rows), list(current_rows)
+    ref_quality, cur_quality = analyze(rf, rr), analyze(cf, cr)
+    scores = {}
+    for field in rf:
+        if field not in cf:
+            continue
+        left, right = _nonmissing(rr, field), _nonmissing(cr, field)
+        dtype = ref_quality["columns"][field]["type"]
+        invalid = 0
+        if dtype == "numeric":
+            a = [_number(v) for v in left]
+            b = [_number(v) for v in right]
+            invalid = sum(v is None for v in b)
+            edges = _numeric_bins(a, bins)
+            score = _js(_numeric_hist(a, edges),
+                        _numeric_hist([v for v in b if v is not None], edges))
+        elif dtype == "categorical":
+            a, b = Counter(left), Counter(right)
+            labels = sorted(a.keys() | b.keys())
+            score = _js([a[k] for k in labels], [b[k] for k in labels])
+        else:
+            score = None
+        ref_missing = ref_quality["columns"][field]["missing_rate"]
+        cur_missing = cur_quality["columns"][field]["missing_rate"]
+        scores[field] = {
+            "reference_type": dtype,
+            "js_divergence": score,
+            "distribution_drift": score > threshold if score is not None else None,
+            "reference_missing_rate": ref_missing,
+            "current_missing_rate": cur_missing,
+            "missing_rate_change": cur_missing - ref_missing,
+            "invalid_numeric_count": invalid,
+            "invalid_numeric_rate": _ratio(invalid, len(cr)),
+        }
+    return {
+        "method": "jensen_shannon_divergence_bits",
+        "threshold": threshold,
+        "reference_row_count": len(rr),
+        "current_row_count": len(cr),
+        "missing_columns": [name for name in rf if name not in cf],
+        "new_columns": [name for name in cf if name not in rf],
+        "features": scores,
+    }

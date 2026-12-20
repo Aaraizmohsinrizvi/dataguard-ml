@@ -1,0 +1,40 @@
+"""Command line entry point."""
+import argparse
+import json
+from pathlib import Path
+
+from .core import analyze, compare, read_csv
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="dataguard", description="Audit CSV quality or compare dataset drift.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    quality = commands.add_parser("quality", help="Quality summary for one CSV")
+    quality.add_argument("csv")
+    drift = commands.add_parser("drift", help="Compare reference and current CSVs")
+    drift.add_argument("reference")
+    drift.add_argument("current")
+    drift.add_argument("--bins", type=int, default=10)
+    drift.add_argument("--threshold", type=float, default=0.1)
+    for cmd in (quality, drift):
+        cmd.add_argument("--output", type=Path, help="Write JSON to a file")
+    args = parser.parse_args()
+    try:
+        if args.command == "quality":
+            result = analyze(*read_csv(args.csv))
+        else:
+            result = compare(*read_csv(args.reference), *read_csv(args.current),
+                             bins=args.bins, threshold=args.threshold)
+        report = json.dumps(result, indent=2, allow_nan=False) + "\n"
+        if args.output:
+            args.output.write_text(report, encoding="utf-8")
+        else:
+            print(report, end="")
+    except (ValueError, OSError) as exc:
+        parser.exit(2, f"dataguard: {exc}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
