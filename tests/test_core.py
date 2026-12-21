@@ -1,3 +1,6 @@
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +18,32 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(report["duplicate_row_count"], 1)
         self.assertEqual(report["columns"]["feature"]["missing_count"], 1)
         self.assertEqual(report["columns"]["feature"]["median"], 2)
+
+    def test_numeric_median_extreme_finite_values(self):
+        cases = [
+            (["1.7e308", "1.7e308"], 1.7e308),
+            (["-1.7e308", "-1.7e308"], -1.7e308),
+            (["1.5e308", "1.7e308"], 1.6e308),
+            (["-1.7e308", "1.7e308"], 0.0),
+            (["5e-324", "5e-324"], 5e-324),
+            (["1", "3", "2"], 2.0),
+        ]
+        for values, expected in cases:
+            with self.subTest(values=values):
+                result = analyze(["feature"], rows(*values))
+                self.assertEqual(result["columns"]["feature"]["median"], expected)
+                json.dumps(result, allow_nan=False)
+
+    def test_quality_cli_handles_large_finite_median(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "large.csv"
+            p.write_text("feature\n1.7e308\n1.7e308\n")
+            completed = subprocess.run(
+                [sys.executable, "-m", "dataguard", "quality", str(p)],
+                capture_output=True, text=True, check=True,
+            )
+            result = json.loads(completed.stdout)
+            self.assertEqual(result["columns"]["feature"]["median"], 1.7e308)
 
     def test_empty(self):
         self.assertEqual(analyze(["feature"], [])["columns"]["feature"]["type"], "unknown")

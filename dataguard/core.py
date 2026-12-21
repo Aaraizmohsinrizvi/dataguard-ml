@@ -6,7 +6,6 @@ import math
 from bisect import bisect_right
 from collections import Counter
 from pathlib import Path
-from statistics import median
 from typing import Iterable, Mapping
 
 Row = Mapping[str, str | None]
@@ -50,6 +49,19 @@ def _ratio(n: int, total: int) -> float:
     return n / total if total else 0.0
 
 
+def _finite_median(values: list[float]) -> float:
+    """Return a median without overflowing when two large finite values are averaged."""
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    left, right = ordered[middle - 1], ordered[middle]
+    total = left + right
+    # Fall back to half-values only on overflow. Using this formula for every
+    # pair could incorrectly round very small (subnormal) inputs to zero.
+    return total / 2 if math.isfinite(total) else left / 2 + right / 2
+
+
 def analyze(fields: Iterable[str], rows: Iterable[Row]) -> dict:
     """Summarize missingness, duplicate rows, uniqueness and inferred types."""
     fields, rows = list(fields), list(rows)
@@ -65,7 +77,7 @@ def analyze(fields: Iterable[str], rows: Iterable[Row]) -> dict:
             "unique_count": len(set(vals)),
         }
         if numeric:
-            item.update(min=min(nums), median=median(nums), max=max(nums))
+            item.update(min=min(nums), median=_finite_median(nums), max=max(nums))
         columns[field] = item
     signatures = {tuple(row.get(field) for field in fields) for row in rows}
     return {
