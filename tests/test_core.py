@@ -58,6 +58,46 @@ class QualityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_csv(p)
 
+    def test_malformed_quoted_csv(self):
+        cases = [
+            'name,note\nAda,"unterminated\nBob,ok\n',
+            'name,note\nAda,"quoted"unexpected\n',
+            '"unterminated header\n',
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "malformed.csv"
+            for content in cases:
+                with self.subTest(content=content):
+                    p.write_text(content, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "invalid CSV"):
+                        read_csv(p)
+
+    def test_valid_quoted_csv(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "quoted.csv"
+            p.write_text('name,note\nAda,"comma, newline\nand ""quote"""\nBob,ok\n',
+                         encoding="utf-8")
+            fields, result = read_csv(p)
+            self.assertEqual(fields, ["name", "note"])
+            self.assertEqual(result, [
+                {"name": "Ada", "note": 'comma, newline\nand "quote"'},
+                {"name": "Bob", "note": "ok"},
+            ])
+
+    def test_malformed_csv_cli_returns_clear_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "malformed.csv"
+            p.write_text('name,note\nAda,"unterminated\nBob,ok\n', encoding="utf-8")
+            completed = subprocess.run(
+                [sys.executable, "-m", "dataguard", "quality", str(p)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(completed.returncode, 2)
+            self.assertEqual(completed.stdout, "")
+            self.assertIn(str(p), completed.stderr)
+            self.assertIn("invalid CSV", completed.stderr)
+            self.assertNotIn("Traceback", completed.stderr)
+
     def test_duplicate_headers(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "bad.csv"

@@ -20,7 +20,7 @@ python -m dataguard drift examples/reference.csv examples/current.csv
 python -m dataguard drift examples/reference.csv examples/current.csv --threshold 0.15 --output report.json
 ```
 
-The example datasets are synthetic. Replace them with your own CSV files (one header row, UTF-8 encoding).
+The example datasets are synthetic. Replace them with your own CSV files (one header row, UTF-8 encoding). CSV parsing rejects inconsistent field counts and malformed quoting detected by the strict parser (such as unterminated quoted fields), rather than generating a misleading report. Properly quoted commas, escaped quotes and multiline fields remain supported.
 
 ## Python API
 

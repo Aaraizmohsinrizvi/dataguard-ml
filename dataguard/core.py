@@ -15,18 +15,23 @@ MISSING = {"", "na", "n/a", "null", "none", "nan"}
 def read_csv(path: str | Path) -> tuple[list[str], list[dict]]:
     """Read a UTF-8 CSV with a unique, nonempty header and well-formed rows."""
     with open(path, encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
-        fields = reader.fieldnames or []
-        if not fields or any(not name.strip() for name in fields):
-            raise ValueError(f"{path}: missing or empty column header")
-        if len(set(fields)) != len(fields):
-            raise ValueError(f"{path}: duplicate column headers")
-        rows = []
-        for row in reader:
-            if None in row or any(value is None for value in row.values()):
-                raise ValueError(f"{path}: inconsistent field count at line {reader.line_num}")
-            rows.append(row)
-        return fields, rows
+        reader = csv.DictReader(stream, strict=True)
+        try:
+            fields = reader.fieldnames or []
+            if not fields or any(not name.strip() for name in fields):
+                raise ValueError(f"{path}: missing or empty column header")
+            if len(set(fields)) != len(fields):
+                raise ValueError(f"{path}: duplicate column headers")
+            rows = []
+            for row in reader:
+                if None in row or any(value is None for value in row.values()):
+                    raise ValueError(f"{path}: inconsistent field count at line {reader.line_num}")
+                rows.append(row)
+            return fields, rows
+        except csv.Error as exc:
+            # Do not silently combine records on an invalid quoted field or
+            # expose a parser traceback through the CLI.
+            raise ValueError(f"{path}: invalid CSV: {exc}") from exc
 
 
 def _missing(value: str | None) -> bool:
