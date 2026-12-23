@@ -19,12 +19,16 @@ def main() -> int:
     drift.add_argument("--threshold", type=float, default=0.1)
     for cmd in (quality, drift):
         cmd.add_argument("--output", type=Path, help="Write JSON to a file")
+        cmd.add_argument("--require-column", action="append", default=[], metavar="NAME",
+                         help="Require a named header in every input CSV (repeatable)")
     args = parser.parse_args()
     try:
         if args.command == "quality":
-            result = analyze(*read_csv(args.csv))
+            result = analyze(*read_csv(args.csv, required_columns=args.require_column))
         else:
-            result = compare(*read_csv(args.reference), *read_csv(args.current),
+            reference = read_csv(args.reference, required_columns=args.require_column)
+            current = read_csv(args.current, required_columns=args.require_column)
+            result = compare(*reference, *current,
                              bins=args.bins, threshold=args.threshold)
         report = json.dumps(result, indent=2, allow_nan=False) + "\n"
         if args.output:

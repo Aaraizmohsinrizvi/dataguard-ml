@@ -12,8 +12,13 @@ Row = Mapping[str, str | None]
 MISSING = {"", "na", "n/a", "null", "none", "nan"}
 
 
-def read_csv(path: str | Path) -> tuple[list[str], list[dict]]:
-    """Read a UTF-8 CSV with a unique, nonempty header and well-formed rows."""
+def read_csv(path: str | Path, *,
+             required_columns: Iterable[str] = ()) -> tuple[list[str], list[dict]]:
+    """Read a well-formed UTF-8 CSV, optionally requiring named columns.
+
+    Required column names match the header exactly (case-sensitive). A single
+    string or an iterable of names is accepted; extra columns are allowed.
+    """
     with open(path, encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
         try:
@@ -22,6 +27,13 @@ def read_csv(path: str | Path) -> tuple[list[str], list[dict]]:
                 raise ValueError(f"{path}: missing or empty column header")
             if len(set(fields)) != len(fields):
                 raise ValueError(f"{path}: duplicate column headers")
+            required = ((required_columns,) if isinstance(required_columns, str)
+                        else required_columns)
+            available = set(fields)
+            missing = [name for name in dict.fromkeys(required) if name not in available]
+            if missing:
+                names = ", ".join(repr(name) for name in missing)
+                raise ValueError(f"{path}: missing required columns: {names}")
             rows = []
             for row in reader:
                 if None in row or any(value is None for value in row.values()):

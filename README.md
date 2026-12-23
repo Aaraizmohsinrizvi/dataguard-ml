@@ -8,6 +8,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Numeric summaries (minimum, median, maximum) and simple column type inference
 - Reference-to-current distribution comparisons using Jensen–Shannon divergence
 - Reports missing/new columns and invalid numeric entries
+- Optional required-column validation for input CSV headers
 - Machine-readable JSON output; runs locally without uploading datasets
 
 ## Quick start
@@ -22,13 +23,24 @@ python -m dataguard drift examples/reference.csv examples/current.csv --threshol
 
 The example datasets are synthetic. Replace them with your own CSV files (one header row, UTF-8 encoding). CSV parsing rejects inconsistent field counts and malformed quoting detected by the strict parser (such as unterminated quoted fields), rather than generating a misleading report. Properly quoted commas, escaped quotes and multiline fields remain supported.
 
+### Require specific columns (optional)
+
+Use the repeatable `--require-column NAME` flag to reject datasets that are missing essential columns:
+
+```bash
+python -m dataguard quality examples/reference.csv --require-column age --require-column region
+python -m dataguard drift examples/reference.csv examples/current.csv --require-column age
+```
+
+For drift, each required column must exist in both CSV files. Names match the header exactly (case-sensitive), and additional columns are allowed. A missing required column produces a clear error and exit status 2. Without the flag, the existing behavior and JSON reports are unchanged. This check validates column presence, not the values or data types within those columns.
+
 ## Python API
 
 ```python
 from dataguard import analyze, compare, read_csv
 
 reference = read_csv("examples/reference.csv")
-current = read_csv("examples/current.csv")
+current = read_csv("examples/current.csv", required_columns=["age", "region"])
 
 print(analyze(*reference))
 print(compare(*reference, *current))

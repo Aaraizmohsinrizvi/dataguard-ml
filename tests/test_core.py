@@ -98,6 +98,63 @@ class QualityTests(unittest.TestCase):
             self.assertIn("invalid CSV", completed.stderr)
             self.assertNotIn("Traceback", completed.stderr)
 
+    def test_required_columns_accept_extra_columns_and_any_header_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("region,extra,age\nnorth,x,22\n", encoding="utf-8")
+            ordinary = read_csv(p)
+            self.assertEqual(read_csv(p, required_columns=["age", "region"]), ordinary)
+            self.assertEqual(read_csv(p, required_columns="age"), ordinary)
+            self.assertEqual(read_csv(p, required_columns=(name for name in ["age"])), ordinary)
+
+    def test_required_columns_report_all_missing_names_exactly_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,region\n22,north\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as error:
+                read_csv(p, required_columns=["age", "AGE", "visits", "AGE"])
+            self.assertEqual(str(error.exception),
+                             f"{p}: missing required columns: 'AGE', 'visits'")
+
+    def test_quality_cli_required_columns(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,region\n22,north\n", encoding="utf-8")
+            command = [sys.executable, "-m", "dataguard", "quality", str(p)]
+            ordinary = subprocess.run(command, capture_output=True, text=True, check=True)
+            valid = subprocess.run(command + ["--require-column", "age", "--require-column", "region"],
+                                   capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(valid.stdout), json.loads(ordinary.stdout))
+            invalid = subprocess.run(command + ["--require-column", "visits"],
+                                     capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertEqual(invalid.stdout, "")
+            self.assertIn(f"{p}: missing required columns: 'visits'", invalid.stderr)
+            self.assertNotIn("Traceback", invalid.stderr)
+
+    def test_drift_cli_required_columns_in_both_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reference = Path(folder) / "reference.csv"
+            current = Path(folder) / "current.csv"
+            reference.write_text("age,region\n22,north\n", encoding="utf-8")
+            current.write_text("age,visits\n24,1\n", encoding="utf-8")
+            command = [sys.executable, "-m", "dataguard", "drift", str(reference), str(current)]
+            ordinary = subprocess.run(command, capture_output=True, text=True, check=True)
+            valid = subprocess.run(command + ["--require-column", "age"],
+                                   capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(valid.stdout), json.loads(ordinary.stdout))
+            self.assertEqual(json.loads(valid.stdout)["missing_columns"], ["region"])
+            self.assertEqual(json.loads(valid.stdout)["new_columns"], ["visits"])
+            for name, failing_path in [("visits", reference), ("region", current)]:
+                with self.subTest(name=name):
+                    invalid = subprocess.run(command + ["--require-column", name],
+                                             capture_output=True, text=True)
+                    self.assertEqual(invalid.returncode, 2)
+                    self.assertEqual(invalid.stdout, "")
+                    self.assertIn(f"{failing_path}: missing required columns: '{name}'",
+                                  invalid.stderr)
+                    self.assertNotIn("Traceback", invalid.stderr)
+
     def test_duplicate_headers(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "bad.csv"
