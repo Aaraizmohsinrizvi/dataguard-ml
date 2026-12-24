@@ -155,6 +155,77 @@ class QualityTests(unittest.TestCase):
                                   invalid.stderr)
                     self.assertNotIn("Traceback", invalid.stderr)
 
+    def test_numeric_columns_accept_finite_numbers_and_missing_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,amount,label\n 22 ,-1.5e2,north\nNaN,,south\n"
+                         " N/A ,none,east\n0,1.7e308,west\n", encoding="utf-8")
+            ordinary = read_csv(p)
+            self.assertEqual(read_csv(p, numeric_columns=["age", "amount"]), ordinary)
+            self.assertEqual(read_csv(p, numeric_columns="age"), ordinary)
+            self.assertEqual(read_csv(p, numeric_columns=(n for n in ["amount", "age"])),
+                             ordinary)
+
+    def test_numeric_columns_require_headers_and_combine_with_required_columns(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,label\n22,north\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as error:
+                read_csv(p, required_columns=["region", "amount"],
+                         numeric_columns=["age", "amount", "visits"])
+            self.assertEqual(str(error.exception),
+                             f"{p}: missing required columns: 'region', 'amount', 'visits'")
+
+    def test_numeric_columns_reject_nonfinite_and_text_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            for value in ("not-a-number", "inf", "-Infinity", "1e9999"):
+                with self.subTest(value=value):
+                    p.write_text(f"age,label\n22,north\n{value},south\n", encoding="utf-8")
+                    self.assertEqual(len(read_csv(p)[1]), 2)
+                    with self.assertRaises(ValueError) as error:
+                        read_csv(p, numeric_columns="age")
+                    self.assertEqual(str(error.exception),
+                                     f"{p}: column 'age' requires finite numeric values "
+                                     "or recognized missing values at line 3")
+
+    def test_numeric_column_validation_quality_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,amount,label\n22,12.5,north\nNA,0,south\n", encoding="utf-8")
+            command = [sys.executable, "-m", "dataguard", "quality", str(p)]
+            ordinary = subprocess.run(command, capture_output=True, text=True, check=True)
+            valid = subprocess.run(command + ["--require-numeric-column", "age",
+                                              "--require-numeric-column", "amount"],
+                                   capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(valid.stdout), json.loads(ordinary.stdout))
+            invalid = subprocess.run(command + ["--require-numeric-column", "label"],
+                                     capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertEqual(invalid.stdout, "")
+            self.assertIn("column 'label' requires finite numeric values", invalid.stderr)
+            self.assertNotIn("Traceback", invalid.stderr)
+
+    def test_numeric_column_validation_drift_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reference = Path(folder) / "reference.csv"
+            current = Path(folder) / "current.csv"
+            command = [sys.executable, "-m", "dataguard", "drift", str(reference), str(current)]
+            flag = ["--require-numeric-column", "age"]
+            for bad_path in (reference, current):
+                with self.subTest(bad_path=bad_path):
+                    reference.write_text("age,label\n22,north\n", encoding="utf-8")
+                    current.write_text("age,label\n25,south\n", encoding="utf-8")
+                    good = subprocess.run(command + flag, capture_output=True, text=True, check=True)
+                    ordinary = subprocess.run(command, capture_output=True, text=True, check=True)
+                    self.assertEqual(json.loads(good.stdout), json.loads(ordinary.stdout))
+                    bad_path.write_text("age,label\nwrong,south\n", encoding="utf-8")
+                    failed = subprocess.run(command + flag, capture_output=True, text=True)
+                    self.assertEqual(failed.returncode, 2)
+                    self.assertEqual(failed.stdout, "")
+                    self.assertIn(f"{bad_path}: column 'age' requires finite numeric values",
+                                  failed.stderr)
+
     def test_duplicate_headers(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "bad.csv"

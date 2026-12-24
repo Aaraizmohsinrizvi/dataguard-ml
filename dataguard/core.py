@@ -13,11 +13,13 @@ MISSING = {"", "na", "n/a", "null", "none", "nan"}
 
 
 def read_csv(path: str | Path, *,
-             required_columns: Iterable[str] = ()) -> tuple[list[str], list[dict]]:
-    """Read a well-formed UTF-8 CSV, optionally requiring named columns.
+             required_columns: Iterable[str] = (),
+             numeric_columns: Iterable[str] = ()) -> tuple[list[str], list[dict]]:
+    """Read a well-formed UTF-8 CSV with optional column validation.
 
-    Required column names match the header exactly (case-sensitive). A single
-    string or an iterable of names is accepted; extra columns are allowed.
+    Both column-name arguments accept a string or iterable of exact,
+    case-sensitive names; extra columns are allowed. Each numeric column must
+    exist and contain only finite numbers or recognized missing values.
     """
     with open(path, encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
@@ -29,8 +31,10 @@ def read_csv(path: str | Path, *,
                 raise ValueError(f"{path}: duplicate column headers")
             required = ((required_columns,) if isinstance(required_columns, str)
                         else required_columns)
+            numeric = tuple(dict.fromkeys(
+                (numeric_columns,) if isinstance(numeric_columns, str) else numeric_columns))
             available = set(fields)
-            missing = [name for name in dict.fromkeys(required) if name not in available]
+            missing = [name for name in dict.fromkeys((*required, *numeric)) if name not in available]
             if missing:
                 names = ", ".join(repr(name) for name in missing)
                 raise ValueError(f"{path}: missing required columns: {names}")
@@ -38,6 +42,13 @@ def read_csv(path: str | Path, *,
             for row in reader:
                 if None in row or any(value is None for value in row.values()):
                     raise ValueError(f"{path}: inconsistent field count at line {reader.line_num}")
+                for name in numeric:
+                    value = row[name]
+                    if not _missing(value) and _number(value.strip()) is None:
+                        # Identify the field without exposing invalid cell contents.
+                        raise ValueError(
+                            f"{path}: column {name!r} requires finite numeric values "
+                            f"or recognized missing values at line {reader.line_num}")
                 rows.append(row)
             return fields, rows
         except csv.Error as exc:

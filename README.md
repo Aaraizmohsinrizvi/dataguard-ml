@@ -8,7 +8,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Numeric summaries (minimum, median, maximum) and simple column type inference
 - Reference-to-current distribution comparisons using Jensen–Shannon divergence
 - Reports missing/new columns and invalid numeric entries
-- Optional required-column validation for input CSV headers
+- Optional required-column and finite numeric-value validation for input CSVs
 - Machine-readable JSON output; runs locally without uploading datasets
 
 ## Quick start
@@ -34,13 +34,24 @@ python -m dataguard drift examples/reference.csv examples/current.csv --require-
 
 For drift, each required column must exist in both CSV files. Names match the header exactly (case-sensitive), and additional columns are allowed. A missing required column produces a clear error and exit status 2. Without the flag, the existing behavior and JSON reports are unchanged. This check validates column presence, not the values or data types within those columns.
 
+### Require numeric columns (optional)
+
+When a field must be numeric, use the repeatable `--require-numeric-column NAME` flag:
+
+```bash
+python -m dataguard quality examples/reference.csv --require-numeric-column age
+python -m dataguard drift examples/reference.csv examples/current.csv --require-numeric-column age --require-numeric-column visits
+```
+
+Every named numeric column must exist in each input CSV. All nonmissing cells must parse as finite numbers; ordinary missing tokens (including blank cells, NA and NaN) remain permitted. Text, infinity and numeric overflow are rejected with exit status 2 and a file, column and line diagnostic. The checks are opt-in and do not convert cell values or change report structure. They do not enforce nonmissing values, integer-only data or numeric ranges.
+
 ## Python API
 
 ```python
 from dataguard import analyze, compare, read_csv
 
 reference = read_csv("examples/reference.csv")
-current = read_csv("examples/current.csv", required_columns=["age", "region"])
+current = read_csv("examples/current.csv", required_columns=["region"], numeric_columns=["age"])
 
 print(analyze(*reference))
 print(compare(*reference, *current))
