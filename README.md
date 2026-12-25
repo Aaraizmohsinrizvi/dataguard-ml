@@ -9,6 +9,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Reference-to-current distribution comparisons using Jensen–Shannon divergence
 - Reports missing/new columns and invalid numeric entries
 - Optional required-column and finite numeric-value validation for input CSVs
+- Configurable additional missing-value tokens
 - Machine-readable JSON output; runs locally without uploading datasets
 
 ## Quick start
@@ -45,23 +46,36 @@ python -m dataguard drift examples/reference.csv examples/current.csv --require-
 
 Every named numeric column must exist in each input CSV. All nonmissing cells must parse as finite numbers; ordinary missing tokens (including blank cells, NA and NaN) remain permitted. Text, infinity and numeric overflow are rejected with exit status 2 and a file, column and line diagnostic. The checks are opt-in and do not convert cell values or change report structure. They do not enforce nonmissing values, integer-only data or numeric ranges.
 
+### Recognize additional missing-value tokens (optional)
+
+Some datasets use custom sentinels such as `-999` or `UNKNOWN` to represent missing data. The repeatable `--missing-token TOKEN` option adds these to the standard missing-value set:
+
+```bash
+python -m dataguard quality examples/reference.csv --missing-token=-999 --missing-token UNKNOWN
+python -m dataguard drift examples/reference.csv examples/current.csv --require-numeric-column age --missing-token=-999
+```
+
+Extra tokens are matched after trimming whitespace and ignoring case. They apply to every column in both input datasets, including numeric validation and drift. Only supply tokens that truly represent missing data in your dataset: a legitimate `-999` reading, for example, would otherwise be excluded. These flags do not replace the default tokens, change raw CSV values or change how duplicate rows are counted. The synthetic examples above do not contain the custom sentinels, so their reports will be unchanged.
+
 ## Python API
 
 ```python
 from dataguard import analyze, compare, read_csv
 
-reference = read_csv("examples/reference.csv")
-current = read_csv("examples/current.csv", required_columns=["region"], numeric_columns=["age"])
+extra = ["-999", "UNKNOWN"]
+reference = read_csv("examples/reference.csv", extra_missing_tokens=extra)
+current = read_csv("examples/current.csv", required_columns=["region"],
+                   numeric_columns=["age"], extra_missing_tokens=extra)
 
-print(analyze(*reference))
-print(compare(*reference, *current))
+print(analyze(*reference, extra_missing_tokens=extra))
+print(compare(*reference, *current, extra_missing_tokens=extra))
 ```
 
 ## Interpretation
 
 Features inferred as numeric from the reference dataset use reference-based approximate quantile bins; categorical features use the union of observed category labels. Both are compared using Jensen–Shannon divergence (base 2), which has a range of 0–1. A score of zero means identical binned distributions; higher scores indicate a greater discrepancy. A user-configurable threshold (default 0.1) flags scores above it. This is a descriptive heuristic, not a statistical significance test or a universal recommendation.
 
-Missing values (empty strings, NA, N/A, null, none, nan, ignoring case) are excluded from distributions and tracked separately. Reference-numeric columns report invalid current values separately. When either sample has no usable values, the drift result is null. Schema changes are reported explicitly.
+Missing values (empty strings, NA, N/A, null, none, nan, and any extra configured tokens, ignoring case) are excluded from distributions and tracked separately. Reference-numeric columns report invalid current values separately. When either sample has no usable values, the drift result is null. Schema changes are reported explicitly.
 
 ## Limitations
 

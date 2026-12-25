@@ -226,6 +226,61 @@ class QualityTests(unittest.TestCase):
                     self.assertIn(f"{bad_path}: column 'age' requires finite numeric values",
                                   failed.stderr)
 
+    def test_extra_missing_tokens_extend_defaults_without_mutating_rows_or_state(self):
+        data = rows(" -999 ", "Unknown", "NA", "22", "22")
+        baseline = analyze(["feature"], data)
+        result = analyze(["feature"], data, extra_missing_tokens=["-999", " UNKNOWN "])
+        column = result["columns"]["feature"]
+        self.assertEqual(column["missing_count"], 3)
+        self.assertEqual(column["missing_rate"], 0.6)
+        self.assertEqual(column["unique_count"], 1)
+        self.assertEqual(column["type"], "numeric")
+        self.assertEqual(column["median"], 22)
+        self.assertEqual(result["duplicate_row_count"], baseline["duplicate_row_count"])
+        self.assertEqual(data, rows(" -999 ", "Unknown", "NA", "22", "22"))
+        self.assertEqual(analyze(["feature"], data), baseline)
+        self.assertEqual(baseline["columns"]["feature"]["missing_count"], 1)
+
+    def test_extra_missing_tokens_accept_single_string_and_iterable(self):
+        data = rows("unknown", "NA", "")
+        for extra in (" UNKNOWN ", (x for x in ["unknown"])):
+            with self.subTest(extra=extra):
+                item = analyze(["feature"], data, extra_missing_tokens=extra)["columns"]["feature"]
+                self.assertEqual(item["missing_count"], 3)
+                self.assertEqual(item["type"], "unknown")
+
+    def test_extra_missing_tokens_used_in_numeric_validation_without_conversion(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,label\n unrecorded ,north\nNA,south\n22,west\n",
+                         encoding="utf-8")
+            ordinary = read_csv(p)
+            with self.assertRaises(ValueError):
+                read_csv(p, numeric_columns="age")
+            self.assertEqual(read_csv(p, numeric_columns="age",
+                                      extra_missing_tokens="UNRECORDED"), ordinary)
+            self.assertEqual(ordinary[1][0]["age"], " unrecorded ")
+            with self.assertRaises(ValueError):
+                read_csv(p, numeric_columns="age", extra_missing_tokens=["other"])
+
+    def test_extra_missing_tokens_quality_cli_and_numeric_validation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,label\n-999,Unknown\n22,north\nNA,south\n",
+                         encoding="utf-8")
+            command = [sys.executable, "-m", "dataguard", "quality", str(p),
+                       "--require-numeric-column", "age"]
+            original = subprocess.run(command, capture_output=True, text=True, check=True)
+            result = subprocess.run(
+                command + ["--missing-token=-999", "--missing-token", "UNKNOWN"],
+                capture_output=True, text=True, check=True)
+            previous = json.loads(original.stdout)["columns"]
+            current = json.loads(result.stdout)["columns"]
+            self.assertEqual(previous["age"]["missing_count"], 1)
+            self.assertEqual(current["age"]["missing_count"], 2)
+            self.assertEqual(current["age"]["min"], 22)
+            self.assertEqual(current["label"]["missing_count"], 1)
+
     def test_duplicate_headers(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "bad.csv"
@@ -256,6 +311,36 @@ class DriftTests(unittest.TestCase):
         result = self.comp(["1", "2"], ["1", "oops", ""])
         self.assertEqual(result["invalid_numeric_count"], 1)
         self.assertAlmostEqual(result["missing_rate_change"], 1/3)
+
+    def test_extra_missing_tokens_drift_uses_same_normalized_set_in_both_datasets(self):
+        ref = rows("1", "2", " -999 ", "NA")
+        cur = rows("1", "2", "Unknown", " -999 ")
+        report = compare(["feature"], ref, ["feature"], cur,
+                         extra_missing_tokens=(x for x in ["-999", " UNKNOWN "]))
+        feature = report["features"]["feature"]
+        self.assertEqual(feature["reference_type"], "numeric")
+        self.assertEqual(feature["js_divergence"], 0.0)
+        self.assertEqual(feature["invalid_numeric_count"], 0)
+        self.assertEqual(feature["reference_missing_rate"], 0.5)
+        self.assertEqual(feature["current_missing_rate"], 0.5)
+
+    def test_extra_missing_tokens_drift_cli_and_numeric_validation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reference = Path(folder) / "reference.csv"
+            current = Path(folder) / "current.csv"
+            reference.write_text("age\n22\nUNKNOWN\n", encoding="utf-8")
+            current.write_text("age\n22\n unknown \n", encoding="utf-8")
+            command = [sys.executable, "-m", "dataguard", "drift", str(reference),
+                       str(current), "--require-numeric-column", "age"]
+            rejected = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(rejected.returncode, 2)
+            result = subprocess.run(command + ["--missing-token", "unknown"],
+                                    capture_output=True, text=True, check=True)
+            item = json.loads(result.stdout)["features"]["age"]
+            self.assertEqual(item["js_divergence"], 0)
+            self.assertEqual(item["reference_missing_rate"], 0.5)
+            self.assertEqual(item["current_missing_rate"], 0.5)
+            self.assertEqual(item["invalid_numeric_count"], 0)
 
     def test_schema_change(self):
         result = compare(["a"], [{"a": "x"}], ["b"], [{"b": "x"}])

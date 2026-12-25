@@ -12,15 +12,25 @@ Row = Mapping[str, str | None]
 MISSING = {"", "na", "n/a", "null", "none", "nan"}
 
 
+def _missing_tokens(extra: Iterable[str]) -> set[str]:
+    """Build a per-call missing-token set, preserving the standard tokens."""
+    extras = (extra,) if isinstance(extra, str) else extra
+    return MISSING | {token.strip().casefold() for token in extras}
+
+
 def read_csv(path: str | Path, *,
              required_columns: Iterable[str] = (),
-             numeric_columns: Iterable[str] = ()) -> tuple[list[str], list[dict]]:
+             numeric_columns: Iterable[str] = (),
+             extra_missing_tokens: Iterable[str] = ()) -> tuple[list[str], list[dict]]:
     """Read a well-formed UTF-8 CSV with optional column validation.
 
     Both column-name arguments accept a string or iterable of exact,
     case-sensitive names; extra columns are allowed. Each numeric column must
     exist and contain only finite numbers or recognized missing values.
+    Extra missing tokens extend the standard set for numeric validation only;
+    raw CSV cell values are still returned unchanged.
     """
+    missing_tokens = _missing_tokens(extra_missing_tokens)
     with open(path, encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
         try:
@@ -44,7 +54,7 @@ def read_csv(path: str | Path, *,
                     raise ValueError(f"{path}: inconsistent field count at line {reader.line_num}")
                 for name in numeric:
                     value = row[name]
-                    if not _missing(value) and _number(value.strip()) is None:
+                    if not _missing(value, missing_tokens) and _number(value.strip()) is None:
                         # Identify the field without exposing invalid cell contents.
                         raise ValueError(
                             f"{path}: column {name!r} requires finite numeric values "
@@ -57,8 +67,8 @@ def read_csv(path: str | Path, *,
             raise ValueError(f"{path}: invalid CSV: {exc}") from exc
 
 
-def _missing(value: str | None) -> bool:
-    return value is None or value.strip().casefold() in MISSING
+def _missing(value: str | None, missing_tokens: set[str]) -> bool:
+    return value is None or value.strip().casefold() in missing_tokens
 
 
 def _number(value: str) -> float | None:
@@ -69,8 +79,8 @@ def _number(value: str) -> float | None:
         return None
 
 
-def _nonmissing(rows: list[Row], field: str) -> list[str]:
-    return [v.strip() for row in rows if not _missing(v := row.get(field))]
+def _nonmissing(rows: list[Row], field: str, missing_tokens: set[str]) -> list[str]:
+    return [v.strip() for row in rows if not _missing(v := row.get(field), missing_tokens)]
 
 
 def _ratio(n: int, total: int) -> float:
@@ -90,12 +100,20 @@ def _finite_median(values: list[float]) -> float:
     return total / 2 if math.isfinite(total) else left / 2 + right / 2
 
 
-def analyze(fields: Iterable[str], rows: Iterable[Row]) -> dict:
-    """Summarize missingness, duplicate rows, uniqueness and inferred types."""
-    fields, rows = list(fields), list(rows)
+def analyze(fields: Iterable[str], rows: Iterable[Row], *,
+            extra_missing_tokens: Iterable[str] = ()) -> dict:
+    """Summarize missingness, duplicate rows, uniqueness and inferred types.
+
+    Extra missing tokens extend the standard set (case-insensitive, trimmed).
+    Duplicate rows continue to be counted using raw cell values.
+    """
+    return _analyze(list(fields), list(rows), _missing_tokens(extra_missing_tokens))
+
+
+def _analyze(fields: list[str], rows: list[Row], missing_tokens: set[str]) -> dict:
     columns = {}
     for field in fields:
-        vals = _nonmissing(rows, field)
+        vals = _nonmissing(rows, field, missing_tokens)
         nums = [_number(v) for v in vals]
         numeric = bool(vals) and all(n is not None for n in nums)
         item = {
@@ -158,13 +176,15 @@ def _numeric_hist(values: list[float], edges: list[float]) -> list[int]:
 
 def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
             current_fields: Iterable[str], current_rows: Iterable[Row],
-            *, bins: int = 10, threshold: float = 0.1) -> dict:
+            *, bins: int = 10, threshold: float = 0.1,
+            extra_missing_tokens: Iterable[str] = ()) -> dict:
     """Compare shared features with Jensen-Shannon divergence.
 
     Numeric distributions use reference-derived bins; categorical distributions
     use the union of observed categories. Missing values are separately tracked.
     A reference-numeric field with current non-numeric entries reports an
     invalid fraction and ignores those entries in the distribution comparison.
+    Extra missing tokens extend the standard set for both datasets.
     The score is a descriptive heuristic, not a significance test.
     """
     if not 2 <= bins <= 100:
@@ -173,12 +193,15 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
         raise ValueError("threshold must be in [0, 1]")
     rf, cf = list(reference_fields), list(current_fields)
     rr, cr = list(reference_rows), list(current_rows)
-    ref_quality, cur_quality = analyze(rf, rr), analyze(cf, cr)
+    missing_tokens = _missing_tokens(extra_missing_tokens)
+    ref_quality = _analyze(rf, rr, missing_tokens)
+    cur_quality = _analyze(cf, cr, missing_tokens)
     scores = {}
     for field in rf:
         if field not in cf:
             continue
-        left, right = _nonmissing(rr, field), _nonmissing(cr, field)
+        left = _nonmissing(rr, field, missing_tokens)
+        right = _nonmissing(cr, field, missing_tokens)
         dtype = ref_quality["columns"][field]["type"]
         invalid = 0
         if dtype == "numeric":
