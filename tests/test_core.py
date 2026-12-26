@@ -281,6 +281,55 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(current["age"]["min"], 22)
             self.assertEqual(current["label"]["missing_count"], 1)
 
+    def test_categorical_override_preserves_numeric_looking_labels(self):
+        data = rows("001", "1", "002", "NA", "-999")
+        baseline = analyze(["feature"], data, extra_missing_tokens="-999")
+        self.assertEqual(baseline["columns"]["feature"]["type"], "numeric")
+        for names in ("feature", (name for name in ["feature"])):
+            with self.subTest(names=names):
+                result = analyze(["feature"], data, extra_missing_tokens="-999",
+                                 categorical_columns=names)
+                self.assertEqual(result["columns"]["feature"], {
+                    "type": "categorical", "missing_count": 2,
+                    "missing_rate": 0.4, "unique_count": 3,
+                })
+                self.assertEqual(result["duplicate_row_count"], baseline["duplicate_row_count"])
+        self.assertEqual(data, rows("001", "1", "002", "NA", "-999"))
+        self.assertEqual(analyze(["feature"], data, extra_missing_tokens="-999"), baseline)
+
+    def test_categorical_override_with_all_missing_values(self):
+        for data in ([], rows("", "NA")):
+            item = analyze(["feature"], data, categorical_columns="feature")["columns"]["feature"]
+            self.assertEqual(item["type"], "categorical")
+            self.assertEqual(item["unique_count"], 0)
+            self.assertEqual(item["missing_count"], len(data))
+            self.assertNotIn("median", item)
+
+    def test_categorical_override_rejects_unknown_names(self):
+        with self.assertRaisesRegex(ValueError, "unknown categorical columns: 'Feature', 'other'$"):
+            analyze(["feature"], rows("1"), categorical_columns=["Feature", "other", "Feature"])
+
+    def test_categorical_override_quality_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("code,group,age\n001,01,22\n1,02,23\n", encoding="utf-8")
+            command = [sys.executable, "-m", "dataguard", "quality", str(p)]
+            result = subprocess.run(
+                command + ["--categorical-column", "code", "--categorical-column", "group",
+                           "--require-numeric-column", "code"],
+                capture_output=True, text=True, check=True)
+            columns = json.loads(result.stdout)["columns"]
+            self.assertEqual(columns["code"]["type"], "categorical")
+            self.assertEqual(columns["code"]["unique_count"], 2)
+            self.assertEqual(columns["group"]["type"], "categorical")
+            self.assertEqual(columns["age"]["type"], "numeric")
+            invalid = subprocess.run(command + ["--categorical-column", "Code"],
+                                     capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertEqual(invalid.stdout, "")
+            self.assertIn("unknown categorical columns: 'Code'", invalid.stderr)
+            self.assertNotIn("Traceback", invalid.stderr)
+
     def test_duplicate_headers(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "bad.csv"
@@ -341,6 +390,61 @@ class DriftTests(unittest.TestCase):
             self.assertEqual(item["reference_missing_rate"], 0.5)
             self.assertEqual(item["current_missing_rate"], 0.5)
             self.assertEqual(item["invalid_numeric_count"], 0)
+
+    def test_categorical_override_changes_numeric_label_drift(self):
+        ref = rows("01", "02", "-999")
+        cur = rows("1", "2", "NA")
+        args = (["feature"], ref, ["feature"], cur)
+        old = compare(*args, extra_missing_tokens="-999")["features"]["feature"]
+        self.assertEqual(old["reference_type"], "numeric")
+        self.assertEqual(old["js_divergence"], 0)
+        new = compare(*args, extra_missing_tokens="-999",
+                      categorical_columns=(n for n in ["feature"]))["features"]["feature"]
+        self.assertEqual(new["reference_type"], "categorical")
+        self.assertEqual(new["js_divergence"], 1)
+        self.assertTrue(new["distribution_drift"])
+        self.assertEqual(new["invalid_numeric_count"], 0)
+        self.assertAlmostEqual(new["reference_missing_rate"], 1/3)
+        self.assertAlmostEqual(new["current_missing_rate"], 1/3)
+
+    def test_categorical_override_missing_current_header_and_unknown_reference(self):
+        result = compare(["feature"], rows("1"), ["new"], [{"new": "2"}],
+                         categorical_columns="feature")
+        self.assertEqual(result["missing_columns"], ["feature"])
+        self.assertEqual(result["new_columns"], ["new"])
+        self.assertEqual(result["features"], {})
+        with self.assertRaisesRegex(ValueError, "unknown categorical columns: 'new'"):
+            compare(["feature"], rows("1"), ["new"], [{"new": "2"}],
+                    categorical_columns="new")
+
+    def test_categorical_override_empty_distribution(self):
+        for left, right in [(rows("NA"), rows("1")), (rows("1"), rows(""))]:
+            item = compare(["feature"], left, ["feature"], right,
+                           categorical_columns="feature")["features"]["feature"]
+            self.assertEqual(item["reference_type"], "categorical")
+            self.assertIsNone(item["js_divergence"])
+            self.assertIsNone(item["distribution_drift"])
+            self.assertEqual(item["invalid_numeric_count"], 0)
+
+    def test_categorical_override_drift_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reference = Path(folder) / "reference.csv"
+            current = Path(folder) / "current.csv"
+            reference.write_text("code,other\n01,1\n02,2\n", encoding="utf-8")
+            current.write_text("code,other\n1,1\n2,2\n", encoding="utf-8")
+            command = [sys.executable, "-m", "dataguard", "drift", str(reference), str(current)]
+            result = subprocess.run(command + ["--categorical-column", "code"],
+                                    capture_output=True, text=True, check=True)
+            features = json.loads(result.stdout)["features"]
+            self.assertEqual(features["code"]["reference_type"], "categorical")
+            self.assertEqual(features["code"]["js_divergence"], 1)
+            self.assertEqual(features["other"]["reference_type"], "numeric")
+            self.assertEqual(features["other"]["js_divergence"], 0)
+            invalid = subprocess.run(command + ["--categorical-column", "Code"],
+                                     capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertEqual(invalid.stdout, "")
+            self.assertIn("unknown categorical columns: 'Code'", invalid.stderr)
 
     def test_schema_change(self):
         result = compare(["a"], [{"a": "x"}], ["b"], [{"b": "x"}])

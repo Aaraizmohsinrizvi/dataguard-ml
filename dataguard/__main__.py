@@ -25,6 +25,8 @@ def main() -> int:
                          help="Require a column with finite numbers or missing values (repeatable)")
         cmd.add_argument("--missing-token", action="append", default=[], metavar="TOKEN",
                          help="Recognize an extra missing-value token in all columns (repeatable)")
+        cmd.add_argument("--categorical-column", action="append", default=[], metavar="NAME",
+                         help="Treat a named column as categorical (repeatable; reference header for drift)")
     args = parser.parse_args()
     try:
         validation = {"required_columns": args.require_column,
@@ -32,13 +34,15 @@ def main() -> int:
                       "extra_missing_tokens": args.missing_token}
         if args.command == "quality":
             result = analyze(*read_csv(args.csv, **validation),
-                             extra_missing_tokens=args.missing_token)
+                             extra_missing_tokens=args.missing_token,
+                             categorical_columns=args.categorical_column)
         else:
             reference = read_csv(args.reference, **validation)
             current = read_csv(args.current, **validation)
             result = compare(*reference, *current,
                              bins=args.bins, threshold=args.threshold,
-                             extra_missing_tokens=args.missing_token)
+                             extra_missing_tokens=args.missing_token,
+                             categorical_columns=args.categorical_column)
         report = json.dumps(result, indent=2, allow_nan=False) + "\n"
         if args.output:
             args.output.write_text(report, encoding="utf-8")

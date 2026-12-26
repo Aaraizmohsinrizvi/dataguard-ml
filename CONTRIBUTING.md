@@ -11,7 +11,7 @@ Avoid sharing private, proprietary or personally identifiable datasets. Use synt
 ## Planned work
 
 - [x] Configurable additional missing-value tokens
-- [ ] Explicit feature-type overrides
+- [ ] Explicit feature-type overrides (categorical overrides implemented; numeric overrides planned)
 - [ ] Optional CSV schema validation (required-column presence and finite numeric-value checks implemented; other type and value constraints planned)
 - [ ] Sampling and streaming support for larger files
 - [ ] Additional numeric drift measures and comparison guidance

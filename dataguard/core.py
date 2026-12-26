@@ -100,24 +100,41 @@ def _finite_median(values: list[float]) -> float:
     return total / 2 if math.isfinite(total) else left / 2 + right / 2
 
 
+def _categorical_overrides(fields: list[str], columns: Iterable[str]) -> set[str]:
+    """Validate explicit categorical names against the reference headers."""
+    names = tuple(dict.fromkeys((columns,) if isinstance(columns, str) else columns))
+    available = set(fields)
+    unknown = [name for name in names if name not in available]
+    if unknown:
+        raise ValueError("unknown categorical columns: " + ", ".join(repr(n) for n in unknown))
+    return set(names)
+
+
 def analyze(fields: Iterable[str], rows: Iterable[Row], *,
-            extra_missing_tokens: Iterable[str] = ()) -> dict:
+            extra_missing_tokens: Iterable[str] = (),
+            categorical_columns: Iterable[str] = ()) -> dict:
     """Summarize missingness, duplicate rows, uniqueness and inferred types.
 
     Extra missing tokens extend the standard set (case-insensitive, trimmed).
     Duplicate rows continue to be counted using raw cell values.
+    Categorical overrides accept a string or iterable of exact header names.
+    Named columns are treated as categorical, even when entirely missing.
     """
-    return _analyze(list(fields), list(rows), _missing_tokens(extra_missing_tokens))
+    fields = list(fields)
+    overrides = _categorical_overrides(fields, categorical_columns)
+    return _analyze(fields, list(rows), _missing_tokens(extra_missing_tokens), overrides)
 
 
-def _analyze(fields: list[str], rows: list[Row], missing_tokens: set[str]) -> dict:
+def _analyze(fields: list[str], rows: list[Row], missing_tokens: set[str],
+             categorical_columns: set[str]) -> dict:
     columns = {}
     for field in fields:
         vals = _nonmissing(rows, field, missing_tokens)
-        nums = [_number(v) for v in vals]
-        numeric = bool(vals) and all(n is not None for n in nums)
+        categorical = field in categorical_columns
+        nums = [] if categorical else [_number(v) for v in vals]
+        numeric = bool(nums) and all(n is not None for n in nums)
         item = {
-            "type": "numeric" if numeric else "categorical" if vals else "unknown",
+            "type": "numeric" if numeric else "categorical" if categorical or vals else "unknown",
             "missing_count": len(rows) - len(vals),
             "missing_rate": _ratio(len(rows) - len(vals), len(rows)),
             "unique_count": len(set(vals)),
@@ -177,7 +194,8 @@ def _numeric_hist(values: list[float], edges: list[float]) -> list[int]:
 def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
             current_fields: Iterable[str], current_rows: Iterable[Row],
             *, bins: int = 10, threshold: float = 0.1,
-            extra_missing_tokens: Iterable[str] = ()) -> dict:
+            extra_missing_tokens: Iterable[str] = (),
+            categorical_columns: Iterable[str] = ()) -> dict:
     """Compare shared features with Jensen-Shannon divergence.
 
     Numeric distributions use reference-derived bins; categorical distributions
@@ -185,6 +203,8 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
     A reference-numeric field with current non-numeric entries reports an
     invalid fraction and ignores those entries in the distribution comparison.
     Extra missing tokens extend the standard set for both datasets.
+    Categorical overrides name exact reference headers; absent current columns
+    are still reported as missing columns rather than rejected.
     The score is a descriptive heuristic, not a significance test.
     """
     if not 2 <= bins <= 100:
@@ -194,8 +214,9 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
     rf, cf = list(reference_fields), list(current_fields)
     rr, cr = list(reference_rows), list(current_rows)
     missing_tokens = _missing_tokens(extra_missing_tokens)
-    ref_quality = _analyze(rf, rr, missing_tokens)
-    cur_quality = _analyze(cf, cr, missing_tokens)
+    overrides = _categorical_overrides(rf, categorical_columns)
+    ref_quality = _analyze(rf, rr, missing_tokens, overrides)
+    cur_quality = _analyze(cf, cr, missing_tokens, overrides)
     scores = {}
     for field in rf:
         if field not in cf:

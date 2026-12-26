@@ -10,6 +10,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Reports missing/new columns and invalid numeric entries
 - Optional required-column and finite numeric-value validation for input CSVs
 - Configurable additional missing-value tokens
+- Optional categorical overrides for numeric-looking labels
 - Machine-readable JSON output; runs locally without uploading datasets
 
 ## Quick start
@@ -57,6 +58,17 @@ python -m dataguard drift examples/reference.csv examples/current.csv --require-
 
 Extra tokens are matched after trimming whitespace and ignoring case. They apply to every column in both input datasets, including numeric validation and drift. Only supply tokens that truly represent missing data in your dataset: a legitimate `-999` reading, for example, would otherwise be excluded. These flags do not replace the default tokens, change raw CSV values or change how duplicate rows are counted. The synthetic examples above do not contain the custom sentinels, so their reports will be unchanged.
 
+### Treat numeric-looking labels as categorical (optional)
+
+Codes such as postal codes or encoded categories can look numeric without representing a measurement. Use the repeatable `--categorical-column NAME` flag to compare their labels instead of numeric bins. For illustration, treat the existing example's `visits` values as labels (normally they would be counts):
+
+```bash
+python -m dataguard quality examples/reference.csv --categorical-column visits
+python -m dataguard drift examples/reference.csv examples/current.csv --categorical-column visits
+```
+
+Names must match headers exactly and are case-sensitive. For drift, they must exist in the reference; a column missing from the current input is still reported as a schema change. Unknown names produce exit status 2. Named columns are reported as categorical even when all their values are missing, with no numeric summary and a null drift score if either sample has no usable values. Labels retain their spelling (for example, `001` and `1` are distinct), after the usual whitespace trimming and missing-value exclusion. Numeric validation, if requested separately, checks cell values but does not choose the analysis type. Unspecified columns still use inference.
+
 ## Python API
 
 ```python
@@ -68,18 +80,19 @@ current = read_csv("examples/current.csv", required_columns=["region"],
                    numeric_columns=["age"], extra_missing_tokens=extra)
 
 print(analyze(*reference, extra_missing_tokens=extra))
-print(compare(*reference, *current, extra_missing_tokens=extra))
+print(compare(*reference, *current, extra_missing_tokens=extra,
+              categorical_columns=["visits"]))
 ```
 
 ## Interpretation
 
-Features inferred as numeric from the reference dataset use reference-based approximate quantile bins; categorical features use the union of observed category labels. Both are compared using Jensen–Shannon divergence (base 2), which has a range of 0–1. A score of zero means identical binned distributions; higher scores indicate a greater discrepancy. A user-configurable threshold (default 0.1) flags scores above it. This is a descriptive heuristic, not a statistical significance test or a universal recommendation.
+Features inferred as numeric (unless overridden as categorical) from the reference dataset use reference-based approximate quantile bins; categorical features use the union of observed category labels. Both are compared using Jensen–Shannon divergence (base 2), which has a range of 0–1. A score of zero means identical binned distributions; higher scores indicate a greater discrepancy. A user-configurable threshold (default 0.1) flags scores above it. This is a descriptive heuristic, not a statistical significance test or a universal recommendation.
 
 Missing values (empty strings, NA, N/A, null, none, nan, and any extra configured tokens, ignoring case) are excluded from distributions and tracked separately. Reference-numeric columns report invalid current values separately. When either sample has no usable values, the drift result is null. Schema changes are reported explicitly.
 
 ## Limitations
 
-This initial release loads CSV files into memory. Inferred types may be unsuitable for numeric IDs or mixed-type columns. Categorical high-cardinality data may produce noisy scores. Binning can hide fine-grained numeric shifts, and sample size is not modeled. It does not measure model accuracy or detect concept drift. Outputs should be interpreted alongside domain knowledge and sample sizes.
+This initial release loads CSV files into memory. Inferred types may be unsuitable for numeric IDs or mixed-type columns; categorical overrides are supported, but forcing numeric analysis is not yet supported. Categorical high-cardinality data may produce noisy scores. Binning can hide fine-grained numeric shifts, and sample size is not modeled. It does not measure model accuracy or detect concept drift. Outputs should be interpreted alongside domain knowledge and sample sizes.
 
 ## Testing
 
