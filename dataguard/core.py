@@ -100,39 +100,56 @@ def _finite_median(values: list[float]) -> float:
     return total / 2 if math.isfinite(total) else left / 2 + right / 2
 
 
-def _categorical_overrides(fields: list[str], columns: Iterable[str]) -> set[str]:
-    """Validate explicit categorical names against the reference headers."""
+def _column_overrides(fields: list[str], columns: Iterable[str], kind: str) -> set[str]:
+    """Validate explicit type overrides against the relevant headers."""
     names = tuple(dict.fromkeys((columns,) if isinstance(columns, str) else columns))
     available = set(fields)
     unknown = [name for name in names if name not in available]
     if unknown:
-        raise ValueError("unknown categorical columns: " + ", ".join(repr(n) for n in unknown))
+        raise ValueError(f"unknown {kind} columns: " + ", ".join(repr(n) for n in unknown))
     return set(names)
+
+
+def _type_overrides(fields: list[str], categorical_columns: Iterable[str],
+                    numeric_columns: Iterable[str]) -> tuple[set[str], set[str]]:
+    categorical = _column_overrides(fields, categorical_columns, "categorical")
+    numeric = _column_overrides(fields, numeric_columns, "numeric")
+    overlap = categorical & numeric
+    if overlap:
+        names = ", ".join(repr(n) for n in sorted(overlap))
+        raise ValueError(f"columns cannot be both categorical and numeric: {names}")
+    return categorical, numeric
 
 
 def analyze(fields: Iterable[str], rows: Iterable[Row], *,
             extra_missing_tokens: Iterable[str] = (),
-            categorical_columns: Iterable[str] = ()) -> dict:
+            categorical_columns: Iterable[str] = (),
+            numeric_columns: Iterable[str] = ()) -> dict:
     """Summarize missingness, duplicate rows, uniqueness and inferred types.
 
     Extra missing tokens extend the standard set (case-insensitive, trimmed).
     Duplicate rows continue to be counted using raw cell values.
-    Categorical overrides accept a string or iterable of exact header names.
-    Named columns are treated as categorical, even when entirely missing.
+    Both type overrides accept a string or iterable of exact header names.
+    Named columns retain their declared type even when entirely missing.
+    Explicit numeric columns summarize finite values only and report invalid
+    nonmissing values separately; unlike read_csv validation, they do not
+    reject invalid cells.
     """
     fields = list(fields)
-    overrides = _categorical_overrides(fields, categorical_columns)
-    return _analyze(fields, list(rows), _missing_tokens(extra_missing_tokens), overrides)
+    categorical, numeric = _type_overrides(fields, categorical_columns, numeric_columns)
+    return _analyze(fields, list(rows), _missing_tokens(extra_missing_tokens),
+                    categorical, numeric)
 
 
 def _analyze(fields: list[str], rows: list[Row], missing_tokens: set[str],
-             categorical_columns: set[str]) -> dict:
+             categorical_columns: set[str], numeric_columns: set[str]) -> dict:
     columns = {}
     for field in fields:
         vals = _nonmissing(rows, field, missing_tokens)
         categorical = field in categorical_columns
         nums = [] if categorical else [_number(v) for v in vals]
-        numeric = bool(nums) and all(n is not None for n in nums)
+        forced_numeric = field in numeric_columns
+        numeric = forced_numeric or (bool(nums) and all(n is not None for n in nums))
         item = {
             "type": "numeric" if numeric else "categorical" if categorical or vals else "unknown",
             "missing_count": len(rows) - len(vals),
@@ -140,7 +157,13 @@ def _analyze(fields: list[str], rows: list[Row], missing_tokens: set[str],
             "unique_count": len(set(vals)),
         }
         if numeric:
-            item.update(min=min(nums), median=_finite_median(nums), max=max(nums))
+            valid = [n for n in nums if n is not None]
+            if valid:
+                item.update(min=min(valid), median=_finite_median(valid), max=max(valid))
+            if forced_numeric:
+                invalid = len(vals) - len(valid)
+                item.update(invalid_numeric_count=invalid,
+                            invalid_numeric_rate=_ratio(invalid, len(rows)))
         columns[field] = item
     signatures = {tuple(row.get(field) for field in fields) for row in rows}
     return {
@@ -195,7 +218,8 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
             current_fields: Iterable[str], current_rows: Iterable[Row],
             *, bins: int = 10, threshold: float = 0.1,
             extra_missing_tokens: Iterable[str] = (),
-            categorical_columns: Iterable[str] = ()) -> dict:
+            categorical_columns: Iterable[str] = (),
+            numeric_columns: Iterable[str] = ()) -> dict:
     """Compare shared features with Jensen-Shannon divergence.
 
     Numeric distributions use reference-derived bins; categorical distributions
@@ -203,8 +227,10 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
     A reference-numeric field with current non-numeric entries reports an
     invalid fraction and ignores those entries in the distribution comparison.
     Extra missing tokens extend the standard set for both datasets.
-    Categorical overrides name exact reference headers; absent current columns
-    are still reported as missing columns rather than rejected.
+    Type overrides name exact reference headers; absent current columns are
+    still reported as missing columns rather than rejected.
+    Explicit numeric overrides exclude and count invalid nonmissing values in
+    both samples, including the reference, which may contain mixed types.
     The score is a descriptive heuristic, not a significance test.
     """
     if not 2 <= bins <= 100:
@@ -214,9 +240,9 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
     rf, cf = list(reference_fields), list(current_fields)
     rr, cr = list(reference_rows), list(current_rows)
     missing_tokens = _missing_tokens(extra_missing_tokens)
-    overrides = _categorical_overrides(rf, categorical_columns)
-    ref_quality = _analyze(rf, rr, missing_tokens, overrides)
-    cur_quality = _analyze(cf, cr, missing_tokens, overrides)
+    categorical, numeric = _type_overrides(rf, categorical_columns, numeric_columns)
+    ref_quality = _analyze(rf, rr, missing_tokens, categorical, numeric)
+    cur_quality = _analyze(cf, cr, missing_tokens, categorical, numeric)
     scores = {}
     for field in rf:
         if field not in cf:
@@ -229,8 +255,9 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
             a = [_number(v) for v in left]
             b = [_number(v) for v in right]
             invalid = sum(v is None for v in b)
-            edges = _numeric_bins(a, bins)
-            score = _js(_numeric_hist(a, edges),
+            valid_reference = [v for v in a if v is not None]
+            edges = _numeric_bins(valid_reference, bins)
+            score = _js(_numeric_hist(valid_reference, edges),
                         _numeric_hist([v for v in b if v is not None], edges))
         elif dtype == "categorical":
             a, b = Counter(left), Counter(right)
@@ -250,6 +277,11 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
             "invalid_numeric_count": invalid,
             "invalid_numeric_rate": _ratio(invalid, len(cr)),
         }
+        if field in numeric:
+            scores[field].update(
+                reference_invalid_numeric_count=ref_quality["columns"][field]["invalid_numeric_count"],
+                reference_invalid_numeric_rate=ref_quality["columns"][field]["invalid_numeric_rate"],
+            )
     return {
         "method": "jensen_shannon_divergence_bits",
         "threshold": threshold,

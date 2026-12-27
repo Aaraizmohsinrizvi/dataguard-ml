@@ -330,6 +330,70 @@ class QualityTests(unittest.TestCase):
             self.assertIn("unknown categorical columns: 'Code'", invalid.stderr)
             self.assertNotIn("Traceback", invalid.stderr)
 
+    def test_numeric_override_summarizes_finite_values_and_reports_invalid(self):
+        data = rows("1", "3", "oops", "inf", "1e9999", "NA", "-999")
+        baseline = analyze(["feature"], data, extra_missing_tokens="-999")
+        self.assertEqual(baseline["columns"]["feature"]["type"], "categorical")
+        for names in ("feature", (n for n in ["feature"])):
+            result = analyze(["feature"], data, extra_missing_tokens="-999",
+                             numeric_columns=names)
+            self.assertEqual(result["columns"]["feature"], {
+                "type": "numeric", "missing_count": 2, "missing_rate": 2/7,
+                "unique_count": 5, "min": 1.0, "median": 2.0, "max": 3.0,
+                "invalid_numeric_count": 3, "invalid_numeric_rate": 3/7,
+            })
+            self.assertEqual(result["duplicate_row_count"], baseline["duplicate_row_count"])
+            json.dumps(result, allow_nan=False)
+        self.assertEqual(data, rows("1", "3", "oops", "inf", "1e9999", "NA", "-999"))
+        self.assertEqual(analyze(["feature"], data, extra_missing_tokens="-999"), baseline)
+
+    def test_numeric_override_without_finite_values(self):
+        for data, invalid in (([], 0), (rows("NA", ""), 0), (rows("inf", "oops", ""), 2)):
+            with self.subTest(data=data):
+                item = analyze(["feature"], data, numeric_columns="feature")["columns"]["feature"]
+                self.assertEqual(item["type"], "numeric")
+                self.assertEqual(item["invalid_numeric_count"], invalid)
+                self.assertEqual(item["invalid_numeric_rate"], invalid/len(data) if data else 0)
+                self.assertTrue({"min", "median", "max"}.isdisjoint(item))
+                self.assertEqual(item["missing_count"], len(data) - invalid)
+
+    def test_numeric_override_validation(self):
+        with self.assertRaisesRegex(ValueError, "unknown numeric columns: 'Feature', 'other'$"):
+            analyze(["feature"], rows("1"), numeric_columns=["Feature", "other", "Feature"])
+        with self.assertRaisesRegex(ValueError, "cannot be both categorical and numeric: 'feature'$"):
+            analyze(["feature"], rows("1"), numeric_columns="feature",
+                    categorical_columns="feature")
+
+    def test_numeric_override_quality_cli_combines_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,amount,code,visits\n22,1,001,3\nwrong,2,1,4\nNA,inf,002,5\n",
+                         encoding="utf-8")
+            cmd = [sys.executable, "-m", "dataguard", "quality", str(p)]
+            result = subprocess.run(cmd + ["--numeric-column", "age", "--numeric-column", "amount",
+                                           "--categorical-column", "code"],
+                                    capture_output=True, text=True, check=True)
+            columns = json.loads(result.stdout)["columns"]
+            self.assertEqual(columns["age"]["type"], "numeric")
+            self.assertEqual(columns["age"]["median"], 22)
+            self.assertEqual(columns["age"]["invalid_numeric_count"], 1)
+            self.assertEqual(columns["amount"]["invalid_numeric_count"], 1)
+            self.assertEqual(columns["code"]["type"], "categorical")
+            self.assertEqual(columns["visits"]["type"], "numeric")
+            self.assertNotIn("invalid_numeric_count", columns["visits"])
+            for flags, message in [
+                (["--numeric-column", "Age"], "unknown numeric columns: 'Age'"),
+                (["--numeric-column", "age", "--categorical-column", "age"], "cannot be both"),
+                (["--numeric-column", "age", "--require-numeric-column", "age"],
+                 "requires finite numeric values"),
+            ]:
+                with self.subTest(flags=flags):
+                    failed = subprocess.run(cmd + flags, capture_output=True, text=True)
+                    self.assertEqual(failed.returncode, 2)
+                    self.assertEqual(failed.stdout, "")
+                    self.assertIn(message, failed.stderr)
+                    self.assertNotIn("Traceback", failed.stderr)
+
     def test_duplicate_headers(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "bad.csv"
@@ -445,6 +509,73 @@ class DriftTests(unittest.TestCase):
             self.assertEqual(invalid.returncode, 2)
             self.assertEqual(invalid.stdout, "")
             self.assertIn("unknown categorical columns: 'Code'", invalid.stderr)
+
+    def test_numeric_override_drift_uses_finite_values_in_both_samples(self):
+        ref = rows("4", "4", "bad", "inf", "-999")
+        cur = rows("5", "5", "wrong", "NA", "-999")
+        args = (["feature"], ref, ["feature"], cur)
+        ordinary = compare(*args, extra_missing_tokens="-999")["features"]["feature"]
+        self.assertEqual(ordinary["reference_type"], "categorical")
+        result = compare(*args, extra_missing_tokens="-999",
+                         numeric_columns=(n for n in ["feature"]))["features"]["feature"]
+        self.assertEqual(result["reference_type"], "numeric")
+        self.assertEqual(result["js_divergence"], 1)
+        self.assertTrue(result["distribution_drift"])
+        self.assertEqual(result["reference_invalid_numeric_count"], 2)
+        self.assertEqual(result["reference_invalid_numeric_rate"], 0.4)
+        self.assertEqual(result["invalid_numeric_count"], 1)
+        self.assertEqual(result["invalid_numeric_rate"], 0.2)
+        self.assertEqual(result["reference_missing_rate"], 0.2)
+        self.assertEqual(result["current_missing_rate"], 0.4)
+        self.assertEqual(result["missing_rate_change"], 0.2)
+
+    def test_numeric_override_no_finite_reference_or_current(self):
+        for ref, cur, ref_invalid, cur_invalid in [
+            (rows("NA"), rows("1"), 0, 0),
+            (rows("bad"), rows("1"), 1, 0),
+            (rows("1"), rows("bad"), 0, 1),
+            ([], [], 0, 0),
+        ]:
+            with self.subTest(ref=ref, cur=cur):
+                item = compare(["feature"], ref, ["feature"], cur,
+                               numeric_columns="feature")["features"]["feature"]
+                self.assertEqual(item["reference_type"], "numeric")
+                self.assertIsNone(item["js_divergence"])
+                self.assertIsNone(item["distribution_drift"])
+                self.assertEqual(item["reference_invalid_numeric_count"], ref_invalid)
+                self.assertEqual(item["invalid_numeric_count"], cur_invalid)
+                json.dumps(item, allow_nan=False)
+
+    def test_numeric_override_schema_change_and_validation(self):
+        result = compare(["feature"], rows("1"), ["new"], [{"new": "2"}],
+                         numeric_columns="feature")
+        self.assertEqual(result["missing_columns"], ["feature"])
+        self.assertEqual(result["new_columns"], ["new"])
+        self.assertEqual(result["features"], {})
+        with self.assertRaisesRegex(ValueError, "unknown numeric columns: 'new'"):
+            compare(["feature"], rows("1"), ["new"], [{"new": "2"}],
+                    numeric_columns="new")
+        with self.assertRaisesRegex(ValueError, "cannot be both categorical and numeric"):
+            compare(["feature"], rows("1"), ["feature"], rows("2"),
+                    categorical_columns="feature", numeric_columns="feature")
+
+    def test_numeric_override_drift_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reference = Path(folder) / "reference.csv"
+            current = Path(folder) / "current.csv"
+            reference.write_text("age,code\n4,001\nbad,002\n", encoding="utf-8")
+            current.write_text("age,code\n4,1\nwrong,2\n", encoding="utf-8")
+            cmd = [sys.executable, "-m", "dataguard", "drift", str(reference), str(current)]
+            result = subprocess.run(cmd + ["--numeric-column", "age", "--categorical-column", "code"],
+                                    capture_output=True, text=True, check=True)
+            features = json.loads(result.stdout)["features"]
+            self.assertEqual(features["age"]["reference_type"], "numeric")
+            self.assertEqual(features["age"]["reference_invalid_numeric_count"], 1)
+            self.assertEqual(features["age"]["invalid_numeric_count"], 1)
+            self.assertEqual(features["age"]["js_divergence"], 0)
+            self.assertEqual(features["code"]["reference_type"], "categorical")
+            self.assertEqual(features["code"]["js_divergence"], 1)
+            self.assertNotIn("reference_invalid_numeric_count", features["code"])
 
     def test_schema_change(self):
         result = compare(["a"], [{"a": "x"}], ["b"], [{"b": "x"}])

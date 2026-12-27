@@ -10,7 +10,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Reports missing/new columns and invalid numeric entries
 - Optional required-column and finite numeric-value validation for input CSVs
 - Configurable additional missing-value tokens
-- Optional categorical overrides for numeric-looking labels
+- Optional numeric and categorical type overrides for mixed data and numeric-looking labels
 - Machine-readable JSON output; runs locally without uploading datasets
 
 ## Quick start
@@ -69,6 +69,21 @@ python -m dataguard drift examples/reference.csv examples/current.csv --categori
 
 Names must match headers exactly and are case-sensitive. For drift, they must exist in the reference; a column missing from the current input is still reported as a schema change. Unknown names produce exit status 2. Named columns are reported as categorical even when all their values are missing, with no numeric summary and a null drift score if either sample has no usable values. Labels retain their spelling (for example, `001` and `1` are distinct), after the usual whitespace trimming and missing-value exclusion. Numeric validation, if requested separately, checks cell values but does not choose the analysis type. Unspecified columns still use inference.
 
+### Analyze mixed-type measurements as numeric (optional)
+
+When a measurement column contains some invalid text or nonfinite numbers, ordinary inference may classify it as categorical. The repeatable `--numeric-column NAME` option explicitly selects numeric analysis while reporting invalid cells instead of rejecting the file:
+
+```bash
+python -m dataguard quality examples/reference.csv --numeric-column age
+python -m dataguard drift examples/reference.csv examples/current.csv --numeric-column age --categorical-column region
+```
+
+- Quality: minimum, median and maximum use finite numeric values only. Explicit numeric columns also report `invalid_numeric_count` and `invalid_numeric_rate`. If no finite values remain, the type is still numeric, but the three summary fields are omitted.
+- Drift: reference bins and both distributions use only finite numeric values. The existing `invalid_numeric_count` and `invalid_numeric_rate` refer to the current dataset; explicitly numeric features additionally report `reference_invalid_numeric_count` and `reference_invalid_numeric_rate`. If either sample has no finite values, the drift score and flag are null.
+- Invalid values are nonmissing cells that do not parse as finite numbers. Rates use the total row count, or zero for an empty dataset. Missingness, unique-value counts and duplicate-row counts keep their existing meanings. Inspect invalid and missing rates alongside drift scores.
+
+As with categorical overrides, names match exact headers (reference headers for drift), missing current columns are reported as schema changes, and unknown names are errors. A column cannot be both explicitly numeric and categorical. Without an override, inference and report structure remain unchanged. Unlike `--numeric-column`, `--require-numeric-column` enforces strict CSV validation and rejects invalid cells.
+
 ## Python API
 
 ```python
@@ -79,20 +94,20 @@ reference = read_csv("examples/reference.csv", extra_missing_tokens=extra)
 current = read_csv("examples/current.csv", required_columns=["region"],
                    numeric_columns=["age"], extra_missing_tokens=extra)
 
-print(analyze(*reference, extra_missing_tokens=extra))
+print(analyze(*reference, extra_missing_tokens=extra, numeric_columns=["age"]))
 print(compare(*reference, *current, extra_missing_tokens=extra,
-              categorical_columns=["visits"]))
+              categorical_columns=["visits"], numeric_columns=["age"]))
 ```
 
 ## Interpretation
 
-Features inferred as numeric (unless overridden as categorical) from the reference dataset use reference-based approximate quantile bins; categorical features use the union of observed category labels. Both are compared using Jensen–Shannon divergence (base 2), which has a range of 0–1. A score of zero means identical binned distributions; higher scores indicate a greater discrepancy. A user-configurable threshold (default 0.1) flags scores above it. This is a descriptive heuristic, not a statistical significance test or a universal recommendation.
+Features inferred or explicitly declared as numeric in the reference dataset use reference-based approximate quantile bins; categorical features use the union of observed category labels. Both are compared using Jensen–Shannon divergence (base 2), which has a range of 0–1. A score of zero means identical binned distributions; higher scores indicate a greater discrepancy. A user-configurable threshold (default 0.1) flags scores above it. This is a descriptive heuristic, not a statistical significance test or a universal recommendation.
 
-Missing values (empty strings, NA, N/A, null, none, nan, and any extra configured tokens, ignoring case) are excluded from distributions and tracked separately. Reference-numeric columns report invalid current values separately. When either sample has no usable values, the drift result is null. Schema changes are reported explicitly.
+Missing values (empty strings, NA, N/A, null, none, nan, and any extra configured tokens, ignoring case) are excluded from distributions and tracked separately. Reference-numeric columns report invalid current values separately; explicit numeric overrides also report invalid reference values. When either sample has no usable values, the drift result is null. Schema changes are reported explicitly.
 
 ## Limitations
 
-This initial release loads CSV files into memory. Inferred types may be unsuitable for numeric IDs or mixed-type columns; categorical overrides are supported, but forcing numeric analysis is not yet supported. Categorical high-cardinality data may produce noisy scores. Binning can hide fine-grained numeric shifts, and sample size is not modeled. It does not measure model accuracy or detect concept drift. Outputs should be interpreted alongside domain knowledge and sample sizes.
+This initial release loads CSV files into memory. Inferred types may be unsuitable for numeric IDs or mixed-type columns; explicit overrides are available, but users must select types appropriate to their data. Categorical high-cardinality data may produce noisy scores. Binning can hide fine-grained numeric shifts, and sample size is not modeled. It does not measure model accuracy or detect concept drift. Outputs should be interpreted alongside domain knowledge and sample sizes.
 
 ## Testing
 
