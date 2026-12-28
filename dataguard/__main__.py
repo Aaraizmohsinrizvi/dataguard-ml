@@ -6,6 +6,23 @@ from pathlib import Path
 from .core import analyze, compare, read_csv
 
 
+def _parse_numeric_ranges(specs: list[str]) -> dict[str, tuple[float | None, float | None]]:
+    """Parse repeatable NAME=MIN:MAX options, allowing one omitted bound."""
+    ranges = {}
+    for spec in specs:
+        name, equals, bounds = spec.rpartition("=")
+        lower, colon, upper = bounds.partition(":")
+        if not equals or not name or not colon or ":" in upper:
+            raise ValueError("invalid --numeric-range: expected NAME=MIN:MAX")
+        if name in ranges:
+            raise ValueError(f"duplicate numeric range for column {name!r}")
+        try:
+            ranges[name] = (float(lower) if lower else None, float(upper) if upper else None)
+        except ValueError as exc:
+            raise ValueError(f"invalid numeric range for column {name!r}: bounds must be numbers") from exc
+    return ranges
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="dataguard", description="Audit CSV quality or compare dataset drift.")
@@ -23,6 +40,8 @@ def main() -> int:
                          help="Require a named header in every input CSV (repeatable)")
         cmd.add_argument("--require-numeric-column", action="append", default=[], metavar="NAME",
                          help="Require a column with finite numbers or missing values (repeatable)")
+        cmd.add_argument("--numeric-range", action="append", default=[], metavar="NAME=MIN:MAX",
+                         help="Require inclusive numeric bounds (repeatable; omit one bound if unbounded)")
         cmd.add_argument("--missing-token", action="append", default=[], metavar="TOKEN",
                          help="Recognize an extra missing-value token in all columns (repeatable)")
         cmd.add_argument("--categorical-column", action="append", default=[], metavar="NAME",
@@ -33,6 +52,7 @@ def main() -> int:
     try:
         validation = {"required_columns": args.require_column,
                       "numeric_columns": args.require_numeric_column,
+                      "numeric_ranges": _parse_numeric_ranges(args.numeric_range),
                       "extra_missing_tokens": args.missing_token}
         if args.command == "quality":
             result = analyze(*read_csv(args.csv, **validation),

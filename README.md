@@ -8,7 +8,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Numeric summaries (minimum, median, maximum) and simple column type inference
 - Reference-to-current distribution comparisons using Jensen–Shannon divergence
 - Reports missing/new columns and invalid numeric entries
-- Optional required-column and finite numeric-value validation for input CSVs
+- Optional required-column, finite numeric-value and inclusive numeric-range validation for input CSVs
 - Configurable additional missing-value tokens
 - Optional numeric and categorical type overrides for mixed data and numeric-looking labels
 - Machine-readable JSON output; runs locally without uploading datasets
@@ -45,7 +45,18 @@ python -m dataguard quality examples/reference.csv --require-numeric-column age
 python -m dataguard drift examples/reference.csv examples/current.csv --require-numeric-column age --require-numeric-column visits
 ```
 
-Every named numeric column must exist in each input CSV. All nonmissing cells must parse as finite numbers; ordinary missing tokens (including blank cells, NA and NaN) remain permitted. Text, infinity and numeric overflow are rejected with exit status 2 and a file, column and line diagnostic. The checks are opt-in and do not convert cell values or change report structure. They do not enforce nonmissing values, integer-only data or numeric ranges.
+Every named numeric column must exist in each input CSV. All nonmissing cells must parse as finite numbers; ordinary missing tokens (including blank cells, NA and NaN) remain permitted. Text, infinity and numeric overflow are rejected with exit status 2 and a file, column and line diagnostic. The checks are opt-in and do not convert cell values or change report structure. They do not enforce nonmissing values, integer-only data or numeric ranges (unless a range is requested separately).
+
+### Require numeric ranges (optional)
+
+Use the repeatable `--numeric-range NAME=MIN:MAX` flag when a column must stay within a known domain. For example, to require ages from 0 to 120 and nonnegative visit counts:
+
+```bash
+python -m dataguard quality examples/reference.csv --numeric-range age=0:120
+python -m dataguard drift examples/reference.csv examples/current.csv --numeric-range age=0:120 --numeric-range visits=0:
+```
+
+Bounds are inclusive and use finite floating-point numbers. Omit either bound for a one-sided range (for example, `visits=0:` or `visits=:100`), but not both. A range automatically requires the column and finite numeric nonmissing values; for drift, both inputs are checked. Custom and standard missing tokens are permitted and skip the range check, so this is not a completeness or integer-only constraint. Unknown headers, invalid ranges, duplicate specifications and out-of-range values are errors with exit status 2. Cell errors identify the file, column and line without displaying the offending value. A successful validation does not modify cells or reports, and does not override the analysis type.
 
 ### Recognize additional missing-value tokens (optional)
 
@@ -92,12 +103,15 @@ from dataguard import analyze, compare, read_csv
 extra = ["-999", "UNKNOWN"]
 reference = read_csv("examples/reference.csv", extra_missing_tokens=extra)
 current = read_csv("examples/current.csv", required_columns=["region"],
-                   numeric_columns=["age"], extra_missing_tokens=extra)
+                   numeric_columns=["age"], extra_missing_tokens=extra,
+                   numeric_ranges={"age": (0, 120), "visits": (0, None)})
 
 print(analyze(*reference, extra_missing_tokens=extra, numeric_columns=["age"]))
 print(compare(*reference, *current, extra_missing_tokens=extra,
               categorical_columns=["visits"], numeric_columns=["age"]))
 ```
+
+The `read_csv` range mapping uses exact header names and `(minimum, maximum)` pairs with `None` for one unbounded side. Invalid ranges or data raise `ValueError`.
 
 ## Interpretation
 

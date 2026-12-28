@@ -189,6 +189,131 @@ class QualityTests(unittest.TestCase):
                                      f"{p}: column 'age' requires finite numeric values "
                                      "or recognized missing values at line 3")
 
+    def test_numeric_ranges_inclusive_and_missing_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,amount,score\n 0 ,-2.5,10\n120,3,7\nNA,-999,\n",
+                         encoding="utf-8")
+            ranges = {"age": (0, 120), "amount": (-2.5, None), "score": (None, 10)}
+            ordinary = read_csv(p)
+            self.assertEqual(read_csv(p, numeric_ranges=ranges, numeric_columns="age",
+                                      extra_missing_tokens="-999"), ordinary)
+            self.assertEqual(ranges, {"age": (0, 120), "amount": (-2.5, None),
+                                      "score": (None, 10)})
+            self.assertEqual(read_csv(p, numeric_ranges={"age": (0, 120)})[1][0]["age"], " 0 ")
+            p.write_text("age\n5\n", encoding="utf-8")
+            self.assertEqual(read_csv(p, numeric_ranges={"age": (5, 5)}), read_csv(p))
+
+    def test_numeric_ranges_reject_out_of_range_values_without_exposing_cells(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            for value, bounds, message in [
+                ("-0.12345", (0, 120), "below minimum 0.0"),
+                ("123.456", (0, 120), "above maximum 120.0"),
+                ("-2", (-1, None), "below minimum -1.0"),
+                ("12.345", (None, 10), "above maximum 10.0"),
+            ]:
+                with self.subTest(value=value, bounds=bounds):
+                    # A quoted multiline cell verifies the physical line diagnostic.
+                    p.write_text(f'age,note\n{value},"two\nlines"\n', encoding="utf-8")
+                    self.assertEqual(len(read_csv(p)[1]), 1)
+                    with self.assertRaises(ValueError) as error:
+                        read_csv(p, numeric_ranges={"age": bounds})
+                    self.assertEqual(str(error.exception),
+                                     f"{p}: column 'age' is {message} at line 3")
+                    self.assertNotIn(value, str(error.exception))
+
+    def test_numeric_ranges_require_finite_numbers_and_headers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            for value in ("oops", "inf", "1e9999"):
+                with self.subTest(value=value):
+                    p.write_text(f"age\n{value}\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "requires finite numeric values"):
+                        read_csv(p, numeric_ranges={"age": (0, None)})
+            p.write_text("age\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing required columns: 'Age'"):
+                read_csv(p, numeric_ranges={"Age": (0, None)})
+
+    def test_numeric_ranges_reject_invalid_configuration_on_empty_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age\n", encoding="utf-8")
+            for bounds, message in [
+                ((None, None), "at least one bound"),
+                ((10, 0), "minimum exceeds maximum"),
+                ((float("nan"), 10), "bounds must be finite"),
+                ((0, float("inf")), "bounds must be finite"),
+                ((0, "bad"), "expected two finite bounds"),
+                ((0,), "expected two finite bounds"),
+            ]:
+                with self.subTest(bounds=bounds):
+                    with self.assertRaisesRegex(ValueError, message):
+                        read_csv(p, numeric_ranges={"age": bounds})
+
+    def test_numeric_ranges_quality_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,amount,code=id\n22,-0.5,1\n120,0,2\n-999,NA,3\n",
+                         encoding="utf-8")
+            cmd = [sys.executable, "-m", "dataguard", "quality", str(p),
+                   "--missing-token=-999"]
+            ordinary = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            valid = subprocess.run(cmd + ["--numeric-range", "age=0:120",
+                                           "--numeric-range", "amount=-1e2:",
+                                           "--numeric-range", "code=id=:3"],
+                                   capture_output=True, text=True, check=True)
+            self.assertEqual(valid.stdout, ordinary.stdout)
+            invalid = subprocess.run(cmd + ["--numeric-range", "age=0:100"],
+                                     capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertEqual(invalid.stdout, "")
+            self.assertIn(f"{p}: column 'age' is above maximum 100.0 at line 3",
+                          invalid.stderr)
+            self.assertNotIn("Traceback", invalid.stderr)
+
+    def test_numeric_ranges_cli_rejects_malformed_and_duplicate_specs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age\n", encoding="utf-8")
+            cmd = [sys.executable, "-m", "dataguard", "quality", str(p)]
+            for flags, message in [
+                (["age"], "expected NAME=MIN:MAX"),
+                (["age=0:1:2"], "expected NAME=MIN:MAX"),
+                (["age=:"], "at least one bound"),
+                (["age=bad:1"], "bounds must be numbers"),
+                (["age=0:inf"], "bounds must be finite"),
+                (["age=10:0"], "minimum exceeds maximum"),
+                (["age=0:10", "age=0:20"], "duplicate numeric range"),
+            ]:
+                with self.subTest(flags=flags):
+                    args = [arg for spec in flags for arg in ("--numeric-range", spec)]
+                    failed = subprocess.run(cmd + args, capture_output=True, text=True)
+                    self.assertEqual(failed.returncode, 2)
+                    self.assertEqual(failed.stdout, "")
+                    self.assertIn(message, failed.stderr)
+                    self.assertNotIn("Traceback", failed.stderr)
+
+    def test_numeric_ranges_drift_cli_validates_both_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reference = Path(folder) / "reference.csv"
+            current = Path(folder) / "current.csv"
+            cmd = [sys.executable, "-m", "dataguard", "drift", str(reference), str(current)]
+            args = ["--numeric-range", "age=0:120"]
+            for bad_path in (reference, current):
+                with self.subTest(bad_path=bad_path):
+                    reference.write_text("age\n20\n", encoding="utf-8")
+                    current.write_text("age\n25\n", encoding="utf-8")
+                    ordinary = subprocess.run(cmd, capture_output=True, text=True, check=True)
+                    valid = subprocess.run(cmd + args, capture_output=True, text=True, check=True)
+                    self.assertEqual(valid.stdout, ordinary.stdout)
+                    bad_path.write_text("age\n-10\n", encoding="utf-8")
+                    failed = subprocess.run(cmd + args, capture_output=True, text=True)
+                    self.assertEqual(failed.returncode, 2)
+                    self.assertEqual(failed.stdout, "")
+                    self.assertIn(f"{bad_path}: column 'age' is below minimum", failed.stderr)
+                    self.assertNotIn("Traceback", failed.stderr)
+
     def test_numeric_column_validation_quality_cli(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "data.csv"

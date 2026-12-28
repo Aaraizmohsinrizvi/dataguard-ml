@@ -18,19 +18,52 @@ def _missing_tokens(extra: Iterable[str]) -> set[str]:
     return MISSING | {token.strip().casefold() for token in extras}
 
 
-def read_csv(path: str | Path, *,
-             required_columns: Iterable[str] = (),
-             numeric_columns: Iterable[str] = (),
-             extra_missing_tokens: Iterable[str] = ()) -> tuple[list[str], list[dict]]:
+def _numeric_ranges(
+    ranges: Mapping[str, tuple[float | None, float | None]] | None,
+) -> dict[str, tuple[float | None, float | None]]:
+    """Normalize inclusive bounds and reject invalid range configurations."""
+    result = {}
+    if ranges is None:
+        return result
+    for name, pair in ranges.items():
+        try:
+            if isinstance(pair, (str, bytes)):
+                raise ValueError
+            lower, upper = pair
+            lower = float(lower) if lower is not None else None
+            upper = float(upper) if upper is not None else None
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"invalid numeric range for column {name!r}: "
+                             "expected two finite bounds or None") from exc
+        if lower is None and upper is None:
+            raise ValueError(f"invalid numeric range for column {name!r}: at least one bound is required")
+        if any(bound is not None and not math.isfinite(bound) for bound in (lower, upper)):
+            raise ValueError(f"invalid numeric range for column {name!r}: bounds must be finite")
+        if lower is not None and upper is not None and lower > upper:
+            raise ValueError(f"invalid numeric range for column {name!r}: minimum exceeds maximum")
+        result[name] = (lower, upper)
+    return result
+
+
+def read_csv(
+    path: str | Path, *,
+    required_columns: Iterable[str] = (),
+    numeric_columns: Iterable[str] = (),
+    extra_missing_tokens: Iterable[str] = (),
+    numeric_ranges: Mapping[str, tuple[float | None, float | None]] | None = None,
+) -> tuple[list[str], list[dict]]:
     """Read a well-formed UTF-8 CSV with optional column validation.
 
     Both column-name arguments accept a string or iterable of exact,
     case-sensitive names; extra columns are allowed. Each numeric column must
     exist and contain only finite numbers or recognized missing values.
-    Extra missing tokens extend the standard set for numeric validation only;
-    raw CSV cell values are still returned unchanged.
+    Numeric ranges implicitly require finite numeric columns and enforce
+    inclusive (minimum, maximum) bounds; either bound may be None, but not both.
+    Recognized missing values bypass these checks. Extra missing tokens extend
+    the standard set for validation; raw CSV cell values are returned unchanged.
     """
     missing_tokens = _missing_tokens(extra_missing_tokens)
+    ranges = _numeric_ranges(numeric_ranges)
     with open(path, encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
         try:
@@ -41,8 +74,9 @@ def read_csv(path: str | Path, *,
                 raise ValueError(f"{path}: duplicate column headers")
             required = ((required_columns,) if isinstance(required_columns, str)
                         else required_columns)
-            numeric = tuple(dict.fromkeys(
-                (numeric_columns,) if isinstance(numeric_columns, str) else numeric_columns))
+            numeric = ((numeric_columns,) if isinstance(numeric_columns, str)
+                       else numeric_columns)
+            numeric = tuple(dict.fromkeys((*numeric, *ranges)))
             available = set(fields)
             missing = [name for name in dict.fromkeys((*required, *numeric)) if name not in available]
             if missing:
@@ -54,11 +88,21 @@ def read_csv(path: str | Path, *,
                     raise ValueError(f"{path}: inconsistent field count at line {reader.line_num}")
                 for name in numeric:
                     value = row[name]
-                    if not _missing(value, missing_tokens) and _number(value.strip()) is None:
+                    if _missing(value, missing_tokens):
+                        continue
+                    number = _number(value.strip())
+                    if number is None:
                         # Identify the field without exposing invalid cell contents.
                         raise ValueError(
                             f"{path}: column {name!r} requires finite numeric values "
                             f"or recognized missing values at line {reader.line_num}")
+                    lower, upper = ranges.get(name, (None, None))
+                    if lower is not None and number < lower:
+                        raise ValueError(f"{path}: column {name!r} is below minimum {lower} "
+                                         f"at line {reader.line_num}")
+                    if upper is not None and number > upper:
+                        raise ValueError(f"{path}: column {name!r} is above maximum {upper} "
+                                         f"at line {reader.line_num}")
                 rows.append(row)
             return fields, rows
         except csv.Error as exc:
