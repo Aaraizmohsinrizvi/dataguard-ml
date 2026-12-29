@@ -8,7 +8,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Numeric summaries (minimum, median, maximum) and simple column type inference
 - Reference-to-current distribution comparisons using Jensen–Shannon divergence
 - Reports missing/new columns and invalid numeric entries
-- Optional required-column, finite numeric-value and inclusive numeric-range validation for input CSVs
+- Optional required-column, nonmissing-value, finite numeric-value and inclusive numeric-range validation for input CSVs
 - Configurable additional missing-value tokens
 - Optional numeric and categorical type overrides for mixed data and numeric-looking labels
 - Machine-readable JSON output; runs locally without uploading datasets
@@ -36,6 +36,19 @@ python -m dataguard drift examples/reference.csv examples/current.csv --require-
 
 For drift, each required column must exist in both CSV files. Names match the header exactly (case-sensitive), and additional columns are allowed. A missing required column produces a clear error and exit status 2. Without the flag, the existing behavior and JSON reports are unchanged. This check validates column presence, not the values or data types within those columns.
 
+### Require nonmissing values (optional)
+
+When a field must be present in every data row, use the repeatable `--nonmissing-column NAME` flag:
+
+```bash
+python -m dataguard quality examples/reference.csv --nonmissing-column age
+python -m dataguard drift examples/reference.csv examples/current.csv --nonmissing-column region --nonmissing-column visits
+```
+
+Unlike `--require-column`, this checks both the exact, case-sensitive header and every parsed data row. Empty or whitespace-only cells, standard missing tokens and additional tokens specified with `--missing-token` are rejected in the named columns. For drift, both inputs must satisfy the check. Violations exit with status 2; a missing-cell diagnostic includes the file, column and line, not the cell contents.
+
+This is an opt-in completeness check for individual cells, not a row-count or data-type constraint; a header-only CSV with the required columns is still accepted, and blank lines are skipped by the CSV reader. Combine it with numeric and range validation when a field must be both present and valid. Other columns remain unaffected, and successful checks do not modify raw values or reports.
+
 ### Require numeric columns (optional)
 
 When a field must be numeric, use the repeatable `--require-numeric-column NAME` flag:
@@ -45,7 +58,7 @@ python -m dataguard quality examples/reference.csv --require-numeric-column age
 python -m dataguard drift examples/reference.csv examples/current.csv --require-numeric-column age --require-numeric-column visits
 ```
 
-Every named numeric column must exist in each input CSV. All nonmissing cells must parse as finite numbers; ordinary missing tokens (including blank cells, NA and NaN) remain permitted. Text, infinity and numeric overflow are rejected with exit status 2 and a file, column and line diagnostic. The checks are opt-in and do not convert cell values or change report structure. They do not enforce nonmissing values, integer-only data or numeric ranges (unless a range is requested separately).
+Every named numeric column must exist in each input CSV. All nonmissing cells must parse as finite numbers; ordinary missing tokens (including blank cells, NA and NaN) remain permitted. Text, infinity and numeric overflow are rejected with exit status 2 and a file, column and line diagnostic. The checks are opt-in and do not convert cell values or change report structure. They do not enforce integer-only data. Nonmissing values and numeric ranges can be required separately.
 
 ### Require numeric ranges (optional)
 
@@ -56,7 +69,7 @@ python -m dataguard quality examples/reference.csv --numeric-range age=0:120
 python -m dataguard drift examples/reference.csv examples/current.csv --numeric-range age=0:120 --numeric-range visits=0:
 ```
 
-Bounds are inclusive and use finite floating-point numbers. Omit either bound for a one-sided range (for example, `visits=0:` or `visits=:100`), but not both. A range automatically requires the column and finite numeric nonmissing values; for drift, both inputs are checked. Custom and standard missing tokens are permitted and skip the range check, so this is not a completeness or integer-only constraint. Unknown headers, invalid ranges, duplicate specifications and out-of-range values are errors with exit status 2. Cell errors identify the file, column and line without displaying the offending value. A successful validation does not modify cells or reports, and does not override the analysis type.
+Bounds are inclusive and use finite floating-point numbers. Omit either bound for a one-sided range (for example, `visits=0:` or `visits=:100`), but not both. A range automatically requires the column and finite numeric nonmissing values; for drift, both inputs are checked. Custom and standard missing tokens skip the range check unless the column is also required to be nonmissing; this is not an integer-only constraint. Unknown headers, invalid ranges, duplicate specifications and out-of-range values are errors with exit status 2. Cell errors identify the file, column and line without displaying the offending value. A successful validation does not modify cells or reports, and does not override the analysis type.
 
 ### Recognize additional missing-value tokens (optional)
 
@@ -67,7 +80,7 @@ python -m dataguard quality examples/reference.csv --missing-token=-999 --missin
 python -m dataguard drift examples/reference.csv examples/current.csv --require-numeric-column age --missing-token=-999
 ```
 
-Extra tokens are matched after trimming whitespace and ignoring case. They apply to every column in both input datasets, including numeric validation and drift. Only supply tokens that truly represent missing data in your dataset: a legitimate `-999` reading, for example, would otherwise be excluded. These flags do not replace the default tokens, change raw CSV values or change how duplicate rows are counted. The synthetic examples above do not contain the custom sentinels, so their reports will be unchanged.
+Extra tokens are matched after trimming whitespace and ignoring case. They apply to every column in both input datasets, including numeric validation, nonmissing validation and drift. Only supply tokens that truly represent missing data in your dataset: a legitimate `-999` reading, for example, would otherwise be excluded. These flags do not replace the default tokens, change raw CSV values or change how duplicate rows are counted. The synthetic examples above do not contain the custom sentinels, so their reports will be unchanged.
 
 ### Treat numeric-looking labels as categorical (optional)
 
@@ -104,14 +117,15 @@ extra = ["-999", "UNKNOWN"]
 reference = read_csv("examples/reference.csv", extra_missing_tokens=extra)
 current = read_csv("examples/current.csv", required_columns=["region"],
                    numeric_columns=["age"], extra_missing_tokens=extra,
-                   numeric_ranges={"age": (0, 120), "visits": (0, None)})
+                   numeric_ranges={"age": (0, 120), "visits": (0, None)},
+                   nonmissing_columns=["region", "visits"])
 
 print(analyze(*reference, extra_missing_tokens=extra, numeric_columns=["age"]))
 print(compare(*reference, *current, extra_missing_tokens=extra,
               categorical_columns=["visits"], numeric_columns=["age"]))
 ```
 
-The `read_csv` range mapping uses exact header names and `(minimum, maximum)` pairs with `None` for one unbounded side. Invalid ranges or data raise `ValueError`.
+The `read_csv` range mapping uses exact header names and `(minimum, maximum)` pairs with `None` for one unbounded side. The `nonmissing_columns` argument accepts a single exact name or an iterable of names. Failed validation raises `ValueError`.
 
 ## Interpretation
 

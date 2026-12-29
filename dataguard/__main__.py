@@ -40,6 +40,8 @@ def main() -> int:
                          help="Require a named header in every input CSV (repeatable)")
         cmd.add_argument("--require-numeric-column", action="append", default=[], metavar="NAME",
                          help="Require a column with finite numbers or missing values (repeatable)")
+        cmd.add_argument("--nonmissing-column", action="append", default=[], metavar="NAME",
+                         help="Require a nonmissing value in each row of a named column (repeatable)")
         cmd.add_argument("--numeric-range", action="append", default=[], metavar="NAME=MIN:MAX",
                          help="Require inclusive numeric bounds (repeatable; omit one bound if unbounded)")
         cmd.add_argument("--missing-token", action="append", default=[], metavar="TOKEN",
@@ -52,6 +54,7 @@ def main() -> int:
     try:
         validation = {"required_columns": args.require_column,
                       "numeric_columns": args.require_numeric_column,
+                      "nonmissing_columns": args.nonmissing_column,
                       "numeric_ranges": _parse_numeric_ranges(args.numeric_range),
                       "extra_missing_tokens": args.missing_token}
         if args.command == "quality":

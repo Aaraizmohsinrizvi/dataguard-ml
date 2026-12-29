@@ -155,6 +155,108 @@ class QualityTests(unittest.TestCase):
                                   invalid.stderr)
                     self.assertNotIn("Traceback", invalid.stderr)
 
+    def test_nonmissing_columns_are_opt_in_and_preserve_raw_cells(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,region,note\n 0 ,north,NA\n25,south,\n", encoding="utf-8")
+            ordinary = read_csv(p)
+            for names in ("age", ["age", "region", "age"],
+                          (name for name in ["age", "region"])):
+                self.assertEqual(read_csv(p, nonmissing_columns=names), ordinary)
+            self.assertEqual(ordinary[1][0]["age"], " 0 ")
+            self.assertEqual(ordinary[1][0]["note"], "NA")
+
+    def test_nonmissing_columns_reject_default_and_custom_missing_tokens(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            for value in ("", "  ", " NA ", "n/a", "NULL", "none", "NaN", " Unknown "):
+                with self.subTest(value=value):
+                    p.write_text(f'age,note\n"{value}","two\nlines"\n', encoding="utf-8")
+                    self.assertEqual(len(read_csv(p)[1]), 1)
+                    with self.assertRaises(ValueError) as error:
+                        read_csv(p, nonmissing_columns="age", extra_missing_tokens="unknown")
+                    self.assertEqual(str(error.exception),
+                                     f"{p}: column 'age' requires a nonmissing value at line 3")
+            # A sentinel is only considered missing when explicitly configured.
+            p.write_text("age\n-999\n", encoding="utf-8")
+            self.assertEqual(read_csv(p, nonmissing_columns="age"), read_csv(p))
+            with self.assertRaisesRegex(ValueError, "requires a nonmissing value"):
+                read_csv(p, nonmissing_columns="age", extra_missing_tokens="-999")
+
+    def test_nonmissing_columns_require_headers_even_without_data_rows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,region\n", encoding="utf-8")
+            self.assertEqual(read_csv(p, nonmissing_columns="age"), (["age", "region"], []))
+            with self.assertRaises(ValueError) as error:
+                read_csv(p, required_columns="id", numeric_columns="Age",
+                         numeric_ranges={"amount": (0, None)},
+                         nonmissing_columns=["Age", "amount", "other", "other"])
+            self.assertEqual(str(error.exception),
+                             f"{p}: missing required columns: 'id', 'Age', 'amount', 'other'")
+
+    def test_nonmissing_columns_compose_with_numeric_validation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            for value, message in [
+                ("NA", "requires a nonmissing value"),
+                ("wrong", "requires finite numeric values"),
+                ("-1", "below minimum"),
+            ]:
+                with self.subTest(value=value):
+                    p.write_text(f"age,region\n{value},north\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, message):
+                        read_csv(p, nonmissing_columns="age", numeric_columns="age",
+                                 numeric_ranges={"age": (0, 120)})
+            p.write_text("age,region\n0,north\n", encoding="utf-8")
+            self.assertEqual(read_csv(p, nonmissing_columns="age", numeric_columns="age",
+                                      numeric_ranges={"age": (0, 120)}), read_csv(p))
+
+    def test_nonmissing_columns_quality_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("age,region,note\n22,north,UNKNOWN\n23,south,\n", encoding="utf-8")
+            command = [sys.executable, "-m", "dataguard", "quality", str(p),
+                       "--missing-token", "unknown"]
+            ordinary = subprocess.run(command, capture_output=True, text=True, check=True)
+            valid = subprocess.run(command + ["--nonmissing-column", "age",
+                                              "--nonmissing-column", "region"],
+                                   capture_output=True, text=True, check=True)
+            self.assertEqual(valid.stdout, ordinary.stdout)
+            invalid = subprocess.run(command + ["--nonmissing-column", "note"],
+                                     capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertEqual(invalid.stdout, "")
+            self.assertIn(f"{p}: column 'note' requires a nonmissing value at line 2",
+                          invalid.stderr)
+            self.assertNotIn("UNKNOWN", invalid.stderr)
+            self.assertNotIn("Traceback", invalid.stderr)
+
+    def test_nonmissing_columns_drift_cli_validates_both_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reference = Path(folder) / "reference.csv"
+            current = Path(folder) / "current.csv"
+            command = [sys.executable, "-m", "dataguard", "drift", str(reference), str(current)]
+            args = ["--nonmissing-column", "age"]
+            for bad_path in (reference, current):
+                with self.subTest(bad_path=bad_path):
+                    reference.write_text("age,region\n22,north\n", encoding="utf-8")
+                    current.write_text("age,region\n24,south\n", encoding="utf-8")
+                    ordinary = subprocess.run(command, capture_output=True, text=True, check=True)
+                    valid = subprocess.run(command + args, capture_output=True, text=True, check=True)
+                    self.assertEqual(valid.stdout, ordinary.stdout)
+                    for content, message in [
+                        ("age,region\n,south\n",
+                         "column 'age' requires a nonmissing value at line 2"),
+                        ("region\nsouth\n", "missing required columns: 'age'"),
+                    ]:
+                        bad_path.write_text(content, encoding="utf-8")
+                        invalid = subprocess.run(command + args, capture_output=True, text=True)
+                        self.assertEqual(invalid.returncode, 2)
+                        self.assertEqual(invalid.stdout, "")
+                        self.assertIn(f"{bad_path}: {message}", invalid.stderr)
+                        self.assertNotIn("Traceback", invalid.stderr)
+
     def test_numeric_columns_accept_finite_numbers_and_missing_values(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "data.csv"

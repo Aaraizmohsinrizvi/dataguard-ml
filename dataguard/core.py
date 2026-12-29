@@ -51,16 +51,19 @@ def read_csv(
     numeric_columns: Iterable[str] = (),
     extra_missing_tokens: Iterable[str] = (),
     numeric_ranges: Mapping[str, tuple[float | None, float | None]] | None = None,
+    nonmissing_columns: Iterable[str] = (),
 ) -> tuple[list[str], list[dict]]:
     """Read a well-formed UTF-8 CSV with optional column validation.
 
-    Both column-name arguments accept a string or iterable of exact,
+    Column-name arguments accept a string or iterable of exact,
     case-sensitive names; extra columns are allowed. Each numeric column must
     exist and contain only finite numbers or recognized missing values.
     Numeric ranges implicitly require finite numeric columns and enforce
     inclusive (minimum, maximum) bounds; either bound may be None, but not both.
-    Recognized missing values bypass these checks. Extra missing tokens extend
-    the standard set for validation; raw CSV cell values are returned unchanged.
+    Recognized missing values bypass numeric checks unless the column is also
+    in nonmissing_columns, which requires a present, nonmissing cell in every
+    parsed data row. Extra missing tokens extend the standard set for all
+    validation; raw CSV cell values are returned unchanged.
     """
     missing_tokens = _missing_tokens(extra_missing_tokens)
     ranges = _numeric_ranges(numeric_ranges)
@@ -77,8 +80,12 @@ def read_csv(
             numeric = ((numeric_columns,) if isinstance(numeric_columns, str)
                        else numeric_columns)
             numeric = tuple(dict.fromkeys((*numeric, *ranges)))
+            nonmissing = ((nonmissing_columns,) if isinstance(nonmissing_columns, str)
+                          else nonmissing_columns)
+            nonmissing = tuple(dict.fromkeys(nonmissing))
             available = set(fields)
-            missing = [name for name in dict.fromkeys((*required, *numeric)) if name not in available]
+            missing = [name for name in dict.fromkeys((*required, *numeric, *nonmissing))
+                       if name not in available]
             if missing:
                 names = ", ".join(repr(name) for name in missing)
                 raise ValueError(f"{path}: missing required columns: {names}")
@@ -86,6 +93,10 @@ def read_csv(
             for row in reader:
                 if None in row or any(value is None for value in row.values()):
                     raise ValueError(f"{path}: inconsistent field count at line {reader.line_num}")
+                for name in nonmissing:
+                    if _missing(row[name], missing_tokens):
+                        raise ValueError(f"{path}: column {name!r} requires a nonmissing value "
+                                         f"at line {reader.line_num}")
                 for name in numeric:
                     value = row[name]
                     if _missing(value, missing_tokens):
