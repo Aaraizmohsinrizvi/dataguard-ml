@@ -45,6 +45,32 @@ def _numeric_ranges(
     return result
 
 
+def _allowed_values(
+    allowed: Mapping[str, Iterable[str]] | None, missing_tokens: set[str],
+) -> dict[str, set[str]]:
+    """Build per-column sets of trimmed, case-sensitive nonmissing labels."""
+    result = {}
+    if allowed is None:
+        return result
+    for name, labels in allowed.items():
+        labels = (labels,) if isinstance(labels, str) else labels
+        try:
+            iterator = iter(labels)
+        except TypeError as exc:
+            raise ValueError(f"allowed values for column {name!r} must be strings") from exc
+        values = set()
+        for label in iterator:
+            if not isinstance(label, str):
+                raise ValueError(f"allowed values for column {name!r} must be strings")
+            if _missing(label, missing_tokens):
+                raise ValueError(f"allowed values for column {name!r} cannot include missing tokens")
+            values.add(label.strip())
+        if not values:
+            raise ValueError(f"at least one allowed value is required for column {name!r}")
+        result[name] = values
+    return result
+
+
 def read_csv(
     path: str | Path, *,
     required_columns: Iterable[str] = (),
@@ -52,6 +78,7 @@ def read_csv(
     extra_missing_tokens: Iterable[str] = (),
     numeric_ranges: Mapping[str, tuple[float | None, float | None]] | None = None,
     nonmissing_columns: Iterable[str] = (),
+    allowed_values: Mapping[str, Iterable[str]] | None = None,
 ) -> tuple[list[str], list[dict]]:
     """Read a well-formed UTF-8 CSV with optional column validation.
 
@@ -62,11 +89,14 @@ def read_csv(
     inclusive (minimum, maximum) bounds; either bound may be None, but not both.
     Recognized missing values bypass numeric checks unless the column is also
     in nonmissing_columns, which requires a present, nonmissing cell in every
-    parsed data row. Extra missing tokens extend the standard set for all
-    validation; raw CSV cell values are returned unchanged.
+    parsed data row. Allowed values require exact headers and membership of
+    nonmissing cells in a per-column set of trimmed, case-sensitive strings.
+    Extra missing tokens extend the standard set for all validation; raw CSV
+    cell values are returned unchanged.
     """
     missing_tokens = _missing_tokens(extra_missing_tokens)
     ranges = _numeric_ranges(numeric_ranges)
+    allowed = _allowed_values(allowed_values, missing_tokens)
     with open(path, encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
         try:
@@ -84,7 +114,7 @@ def read_csv(
                           else nonmissing_columns)
             nonmissing = tuple(dict.fromkeys(nonmissing))
             available = set(fields)
-            missing = [name for name in dict.fromkeys((*required, *numeric, *nonmissing))
+            missing = [name for name in dict.fromkeys((*required, *numeric, *nonmissing, *allowed))
                        if name not in available]
             if missing:
                 names = ", ".join(repr(name) for name in missing)
@@ -113,6 +143,11 @@ def read_csv(
                                          f"at line {reader.line_num}")
                     if upper is not None and number > upper:
                         raise ValueError(f"{path}: column {name!r} is above maximum {upper} "
+                                         f"at line {reader.line_num}")
+                for name, labels in allowed.items():
+                    value = row[name]
+                    if not _missing(value, missing_tokens) and value.strip() not in labels:
+                        raise ValueError(f"{path}: column {name!r} contains a disallowed value "
                                          f"at line {reader.line_num}")
                 rows.append(row)
             return fields, rows

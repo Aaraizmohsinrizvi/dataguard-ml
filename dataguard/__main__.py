@@ -44,6 +44,9 @@ def main() -> int:
                          help="Require a nonmissing value in each row of a named column (repeatable)")
         cmd.add_argument("--numeric-range", action="append", default=[], metavar="NAME=MIN:MAX",
                          help="Require inclusive numeric bounds (repeatable; omit one bound if unbounded)")
+        cmd.add_argument("--allow-value", action="append", nargs=2, default=[],
+                         metavar=("NAME", "VALUE"),
+                         help="Allow a value for a named column (repeat for every allowed value)")
         cmd.add_argument("--missing-token", action="append", default=[], metavar="TOKEN",
                          help="Recognize an extra missing-value token in all columns (repeatable)")
         cmd.add_argument("--categorical-column", action="append", default=[], metavar="NAME",
@@ -52,10 +55,14 @@ def main() -> int:
                          help="Analyze a named column as numeric, reporting invalid values (repeatable)")
     args = parser.parse_args()
     try:
+        allowed = {}
+        for name, value in args.allow_value:
+            allowed.setdefault(name, []).append(value)
         validation = {"required_columns": args.require_column,
                       "numeric_columns": args.require_numeric_column,
                       "nonmissing_columns": args.nonmissing_column,
                       "numeric_ranges": _parse_numeric_ranges(args.numeric_range),
+                      "allowed_values": allowed,
                       "extra_missing_tokens": args.missing_token}
         if args.command == "quality":
             result = analyze(*read_csv(args.csv, **validation),

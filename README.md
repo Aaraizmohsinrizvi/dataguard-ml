@@ -8,7 +8,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Numeric summaries (minimum, median, maximum) and simple column type inference
 - Reference-to-current distribution comparisons using Jensen–Shannon divergence
 - Reports missing/new columns and invalid numeric entries
-- Optional required-column, nonmissing-value, finite numeric-value and inclusive numeric-range validation for input CSVs
+- Optional CSV schema checks: required columns, nonmissing values, finite numeric values, inclusive numeric ranges and allowed labels
 - Configurable additional missing-value tokens
 - Optional numeric and categorical type overrides for mixed data and numeric-looking labels
 - Machine-readable JSON output; runs locally without uploading datasets
@@ -71,6 +71,19 @@ python -m dataguard drift examples/reference.csv examples/current.csv --numeric-
 
 Bounds are inclusive and use finite floating-point numbers. Omit either bound for a one-sided range (for example, `visits=0:` or `visits=:100`), but not both. A range automatically requires the column and finite numeric nonmissing values; for drift, both inputs are checked. Custom and standard missing tokens skip the range check unless the column is also required to be nonmissing; this is not an integer-only constraint. Unknown headers, invalid ranges, duplicate specifications and out-of-range values are errors with exit status 2. Cell errors identify the file, column and line without displaying the offending value. A successful validation does not modify cells or reports, and does not override the analysis type.
 
+### Restrict columns to allowed labels (optional)
+
+When a field must contain one of a known set of labels, use the repeatable `--allow-value NAME VALUE` flag. Repeat the flag for each allowed value in each column:
+
+```bash
+python -m dataguard quality examples/reference.csv --allow-value region north --allow-value region south
+python -m dataguard drift examples/reference.csv examples/current.csv --allow-value region north --allow-value region south --allow-value region west
+```
+
+Names match exact headers; allowed values match case-sensitive strings after trimming leading and trailing whitespace (for example, `001` is distinct from `1`). Quote labels with spaces in the shell. For labels that look like command-line options, use the Python API. This check requires each named header, and both inputs must pass in drift mode. Unknown labels cause exit status 2 with the file, column and line, without printing the offending cell.
+
+Recognized standard or custom missing tokens bypass the check unless the column is also required to be nonmissing. Do not list missing tokens as allowed labels: those configurations are rejected. The constraint does not change the inferred feature type, raw cells or report structure. Combine it with `--categorical-column` if labels that look numeric must be analyzed categorically.
+
 ### Recognize additional missing-value tokens (optional)
 
 Some datasets use custom sentinels such as `-999` or `UNKNOWN` to represent missing data. The repeatable `--missing-token TOKEN` option adds these to the standard missing-value set:
@@ -80,7 +93,7 @@ python -m dataguard quality examples/reference.csv --missing-token=-999 --missin
 python -m dataguard drift examples/reference.csv examples/current.csv --require-numeric-column age --missing-token=-999
 ```
 
-Extra tokens are matched after trimming whitespace and ignoring case. They apply to every column in both input datasets, including numeric validation, nonmissing validation and drift. Only supply tokens that truly represent missing data in your dataset: a legitimate `-999` reading, for example, would otherwise be excluded. These flags do not replace the default tokens, change raw CSV values or change how duplicate rows are counted. The synthetic examples above do not contain the custom sentinels, so their reports will be unchanged.
+Extra tokens are matched after trimming whitespace and ignoring case. They apply to every column in both input datasets, including numeric, nonmissing and allowed-label validation, and drift. Only supply tokens that truly represent missing data in your dataset: a legitimate `-999` reading, for example, would otherwise be excluded. These flags do not replace the default tokens, change raw CSV values or change how duplicate rows are counted. The synthetic examples above do not contain the custom sentinels, so their reports will be unchanged.
 
 ### Treat numeric-looking labels as categorical (optional)
 
@@ -118,14 +131,15 @@ reference = read_csv("examples/reference.csv", extra_missing_tokens=extra)
 current = read_csv("examples/current.csv", required_columns=["region"],
                    numeric_columns=["age"], extra_missing_tokens=extra,
                    numeric_ranges={"age": (0, 120), "visits": (0, None)},
-                   nonmissing_columns=["region", "visits"])
+                   nonmissing_columns=["region", "visits"],
+                   allowed_values={"region": ["north", "south", "west"]})
 
 print(analyze(*reference, extra_missing_tokens=extra, numeric_columns=["age"]))
 print(compare(*reference, *current, extra_missing_tokens=extra,
               categorical_columns=["visits"], numeric_columns=["age"]))
 ```
 
-The `read_csv` range mapping uses exact header names and `(minimum, maximum)` pairs with `None` for one unbounded side. The `nonmissing_columns` argument accepts a single exact name or an iterable of names. Failed validation raises `ValueError`.
+The `read_csv` range mapping uses exact header names and `(minimum, maximum)` pairs with `None` for one unbounded side. The `nonmissing_columns` argument accepts a single exact name or an iterable of names. The `allowed_values` mapping takes exact column names and a string or iterable of strings for each; empty sets and missing-token labels are invalid. Failed validation raises `ValueError`.
 
 ## Interpretation
 

@@ -257,6 +257,127 @@ class QualityTests(unittest.TestCase):
                         self.assertIn(f"{bad_path}: {message}", invalid.stderr)
                         self.assertNotIn("Traceback", invalid.stderr)
 
+    def test_allowed_values_accept_exact_trimmed_labels_and_preserve_raw_cells(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text('region,code,note\n north ,001,"a,b"\nsouth,1,"a,b"\n',
+                         encoding="utf-8")
+            ordinary = read_csv(p)
+            allowed = {"region": ["north", " south "], "code": ["001", "1"],
+                       "note": "a,b"}
+            self.assertEqual(read_csv(p, allowed_values=allowed), ordinary)
+            self.assertEqual(allowed["region"], ["north", " south "])
+            self.assertEqual(ordinary[1][0]["region"], " north ")
+            self.assertEqual(read_csv(p, allowed_values={"region": (v for v in ["north", "south"])}),
+                             ordinary)
+
+    def test_allowed_values_reject_unlisted_labels_without_exposing_cells(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            for value, labels in [("NORTH", ["north"]), ("001", ["1"]), ("private-label", ["ok"])]:
+                with self.subTest(value=value):
+                    p.write_text(f'code,note\n{value},"two\nlines"\n', encoding="utf-8")
+                    self.assertEqual(len(read_csv(p)[1]), 1)
+                    with self.assertRaises(ValueError) as error:
+                        read_csv(p, allowed_values={"code": labels})
+                    self.assertEqual(str(error.exception),
+                                     f"{p}: column 'code' contains a disallowed value at line 3")
+                    self.assertNotIn(value, str(error.exception))
+
+    def test_allowed_values_missing_tokens_and_nonmissing_constraint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text('region\nnorth\nNA\n"  "\nUNKNOWN\n', encoding="utf-8")
+            ordinary = read_csv(p)
+            self.assertEqual(read_csv(p, allowed_values={"region": "north"},
+                                      extra_missing_tokens="unknown"), ordinary)
+            with self.assertRaisesRegex(ValueError, "disallowed value at line 5"):
+                read_csv(p, allowed_values={"region": "north"})
+            with self.assertRaisesRegex(ValueError, "requires a nonmissing value at line 3"):
+                read_csv(p, allowed_values={"region": "north"},
+                         extra_missing_tokens="unknown", nonmissing_columns="region")
+
+    def test_allowed_values_reject_invalid_configuration_and_headers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text("region\n", encoding="utf-8")
+            self.assertEqual(read_csv(p, allowed_values={"region": "north"}), (["region"], []))
+            for labels, message in [
+                ([], "at least one allowed value"),
+                (["north", 1], "must be strings"),
+                (None, "must be strings"),
+                (["NA"], "cannot include missing tokens"),
+                ([" unknown "], "cannot include missing tokens"),
+            ]:
+                with self.subTest(labels=labels):
+                    with self.assertRaisesRegex(ValueError, message):
+                        read_csv(p, allowed_values={"region": labels}, extra_missing_tokens="unknown")
+            with self.assertRaisesRegex(ValueError, "missing required columns: 'Region'"):
+                read_csv(p, allowed_values={"Region": "north"})
+
+    def test_allowed_values_compose_with_numeric_and_range_validation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            for value, message in [("bad", "requires finite numeric values"),
+                                   ("-1", "below minimum"),
+                                   ("2", "contains a disallowed value")]:
+                with self.subTest(value=value):
+                    p.write_text(f"code\n{value}\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, message):
+                        read_csv(p, allowed_values={"code": ["1", "3"]},
+                                 numeric_ranges={"code": (0, 3)})
+            p.write_text("code\n1\n3\n", encoding="utf-8")
+            self.assertEqual(read_csv(p, allowed_values={"code": ["1", "3"]},
+                                      numeric_ranges={"code": (0, 3)}), read_csv(p))
+
+    def test_allowed_values_quality_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "data.csv"
+            p.write_text('region,code=id\n"north,east",001\nsouth,1\n', encoding="utf-8")
+            command = [sys.executable, "-m", "dataguard", "quality", str(p)]
+            ordinary = subprocess.run(command, capture_output=True, text=True, check=True)
+            valid = subprocess.run(command + ["--allow-value", "region", "north,east",
+                                              "--allow-value", "region", "south",
+                                              "--allow-value", "code=id", "001",
+                                              "--allow-value", "code=id", "1"],
+                                   capture_output=True, text=True, check=True)
+            self.assertEqual(valid.stdout, ordinary.stdout)
+            for args, message in [
+                (["--allow-value", "region", "south"], "contains a disallowed value at line 2"),
+                (["--allow-value", "region", "NA"], "cannot include missing tokens"),
+                (["--allow-value", "region"], "expected 2 arguments"),
+            ]:
+                with self.subTest(args=args):
+                    failed = subprocess.run(command + args, capture_output=True, text=True)
+                    self.assertEqual(failed.returncode, 2)
+                    self.assertEqual(failed.stdout, "")
+                    self.assertIn(message, failed.stderr)
+                    self.assertNotIn("Traceback", failed.stderr)
+
+    def test_allowed_values_drift_cli_validates_both_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reference = Path(folder) / "reference.csv"
+            current = Path(folder) / "current.csv"
+            command = [sys.executable, "-m", "dataguard", "drift", str(reference), str(current)]
+            args = ["--allow-value", "region", "north", "--allow-value", "region", "south"]
+            for bad_path in (reference, current):
+                with self.subTest(bad_path=bad_path):
+                    reference.write_text("region\nnorth\n", encoding="utf-8")
+                    current.write_text("region\nsouth\n", encoding="utf-8")
+                    ordinary = subprocess.run(command, capture_output=True, text=True, check=True)
+                    valid = subprocess.run(command + args, capture_output=True, text=True, check=True)
+                    self.assertEqual(valid.stdout, ordinary.stdout)
+                    for content, message in [
+                        ("region\nwest\n", "column 'region' contains a disallowed value at line 2"),
+                        ("other\nsouth\n", "missing required columns: 'region'"),
+                    ]:
+                        bad_path.write_text(content, encoding="utf-8")
+                        failed = subprocess.run(command + args, capture_output=True, text=True)
+                        self.assertEqual(failed.returncode, 2)
+                        self.assertEqual(failed.stdout, "")
+                        self.assertIn(f"{bad_path}: {message}", failed.stderr)
+                        self.assertNotIn("Traceback", failed.stderr)
+
     def test_numeric_columns_accept_finite_numbers_and_missing_values(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "data.csv"
