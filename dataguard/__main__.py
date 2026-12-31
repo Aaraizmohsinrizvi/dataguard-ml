@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from .core import analyze, compare, read_csv
+from .schema import load_schema
 
 
 def _parse_numeric_ranges(specs: list[str]) -> dict[str, tuple[float | None, float | None]]:
@@ -36,6 +37,8 @@ def main() -> int:
     drift.add_argument("--threshold", type=float, default=0.1)
     for cmd in (quality, drift):
         cmd.add_argument("--output", type=Path, help="Write JSON to a file")
+        cmd.add_argument("--schema", type=Path,
+                         help="Load validation rules from JSON instead of individual validation flags")
         cmd.add_argument("--require-column", action="append", default=[], metavar="NAME",
                          help="Require a named header in every input CSV (repeatable)")
         cmd.add_argument("--require-numeric-column", action="append", default=[], metavar="NAME",
@@ -64,9 +67,14 @@ def main() -> int:
                       "numeric_ranges": _parse_numeric_ranges(args.numeric_range),
                       "allowed_values": allowed,
                       "extra_missing_tokens": args.missing_token}
+        if args.schema is not None:
+            if any(validation.values()):
+                raise ValueError("--schema cannot be combined with individual validation or missing-token flags")
+            validation = load_schema(args.schema)
+        missing_tokens = validation.get("extra_missing_tokens", [])
         if args.command == "quality":
             result = analyze(*read_csv(args.csv, **validation),
-                             extra_missing_tokens=args.missing_token,
+                             extra_missing_tokens=missing_tokens,
                              categorical_columns=args.categorical_column,
                              numeric_columns=args.numeric_column)
         else:
@@ -74,7 +82,7 @@ def main() -> int:
             current = read_csv(args.current, **validation)
             result = compare(*reference, *current,
                              bins=args.bins, threshold=args.threshold,
-                             extra_missing_tokens=args.missing_token,
+                             extra_missing_tokens=missing_tokens,
                              categorical_columns=args.categorical_column,
                              numeric_columns=args.numeric_column)
         report = json.dumps(result, indent=2, allow_nan=False) + "\n"

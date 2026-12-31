@@ -8,7 +8,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Numeric summaries (minimum, median, maximum) and simple column type inference
 - Reference-to-current distribution comparisons using Jensen–Shannon divergence
 - Reports missing/new columns and invalid numeric entries
-- Optional CSV schema checks: required columns, nonmissing values, finite numeric values, inclusive numeric ranges and allowed labels
+- Optional CSV schema checks: required columns, nonmissing values, finite numeric values, inclusive numeric ranges and allowed labels, with reusable JSON configurations
 - Configurable additional missing-value tokens
 - Optional numeric and categorical type overrides for mixed data and numeric-looking labels
 - Machine-readable JSON output; runs locally without uploading datasets
@@ -80,7 +80,7 @@ python -m dataguard quality examples/reference.csv --allow-value region north --
 python -m dataguard drift examples/reference.csv examples/current.csv --allow-value region north --allow-value region south --allow-value region west
 ```
 
-Names match exact headers; allowed values match case-sensitive strings after trimming leading and trailing whitespace (for example, `001` is distinct from `1`). Quote labels with spaces in the shell. For labels that look like command-line options, use the Python API. This check requires each named header, and both inputs must pass in drift mode. Unknown labels cause exit status 2 with the file, column and line, without printing the offending cell.
+Names match exact headers; allowed values match case-sensitive strings after trimming leading and trailing whitespace (for example, `001` is distinct from `1`). Quote labels with spaces in the shell. For labels that look like command-line options, use the Python API or a JSON schema file. This check requires each named header, and both inputs must pass in drift mode. Unknown labels cause exit status 2 with the file, column and line, without printing the offending cell.
 
 Recognized standard or custom missing tokens bypass the check unless the column is also required to be nonmissing. Do not list missing tokens as allowed labels: those configurations are rejected. The constraint does not change the inferred feature type, raw cells or report structure. Combine it with `--categorical-column` if labels that look numeric must be analyzed categorically.
 
@@ -94,6 +94,28 @@ python -m dataguard drift examples/reference.csv examples/current.csv --require-
 ```
 
 Extra tokens are matched after trimming whitespace and ignoring case. They apply to every column in both input datasets, including numeric, nonmissing and allowed-label validation, and drift. Only supply tokens that truly represent missing data in your dataset: a legitimate `-999` reading, for example, would otherwise be excluded. These flags do not replace the default tokens, change raw CSV values or change how duplicate rows are counted. The synthetic examples above do not contain the custom sentinels, so their reports will be unchanged.
+
+### Reuse validation rules with a JSON file (optional)
+
+Save repeated validation settings in a UTF-8 JSON object and pass it to either command using `--schema`. The repository includes [examples/schema.json](examples/schema.json):
+
+```bash
+python -m dataguard quality examples/reference.csv --schema examples/schema.json
+python -m dataguard drift examples/reference.csv examples/current.csv --schema examples/schema.json --threshold 0.15
+```
+
+The example requires complete region and visit values, finite ages between 0 and 120 when present, nonnegative visits, and known region labels. All keys are optional; an omitted key adds no constraint. The supported keys match the Python reader's validation arguments:
+
+| Key | JSON value |
+| --- | --- |
+| `required_columns` | Array of exact header names |
+| `numeric_columns` | Array of headers requiring finite numeric nonmissing values |
+| `nonmissing_columns` | Array of headers requiring nonmissing cells |
+| `extra_missing_tokens` | Array of additional missing-token strings |
+| `numeric_ranges` | Object mapping headers to inclusive `[min, max]` pairs (one may be `null`) |
+| `allowed_values` | Object mapping headers to nonempty arrays of allowed label strings |
+
+This is a DataGuard-specific configuration format, not the general JSON Schema standard. Both datasets must satisfy the same rules in drift mode. Custom missing tokens also apply to report analysis. Do not combine `--schema` with individual validation flags or `--missing-token`: conflicting settings are rejected instead of silently overriding rules. Analysis and output flags such as `--numeric-column`, `--categorical-column`, `--threshold`, and `--output` are still allowed. Malformed files, unknown or duplicate keys, invalid rule values, and data violations produce exit status 2. Successful validation leaves raw values and report structure unchanged.
 
 ### Treat numeric-looking labels as categorical (optional)
 

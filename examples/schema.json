@@ -1,0 +1,13 @@
+{
+  "required_columns": ["region"],
+  "numeric_columns": ["age"],
+  "nonmissing_columns": ["region", "visits"],
+  "extra_missing_tokens": ["-999", "UNKNOWN"],
+  "numeric_ranges": {
+    "age": [0, 120],
+    "visits": [0, null]
+  },
+  "allowed_values": {
+    "region": ["north", "south", "west"]
+  }
+}
