@@ -11,6 +11,7 @@ A lightweight, dependency-free Python command-line toolkit for auditing CSV data
 - Optional CSV schema checks: required columns, nonmissing values, finite numeric values, inclusive numeric ranges and allowed labels, with reusable JSON configurations
 - Configurable additional missing-value tokens
 - Optional numeric and categorical type overrides for mixed data and numeric-looking labels
+- Optional reproducible row sampling for larger CSV files
 - Machine-readable JSON output; runs locally without uploading datasets
 
 ## Quick start
@@ -143,6 +144,21 @@ python -m dataguard drift examples/reference.csv examples/current.csv --numeric-
 
 As with categorical overrides, names match exact headers (reference headers for drift), missing current columns are reported as schema changes, and unknown names are errors. A column cannot be both explicitly numeric and categorical. Without an override, inference and report structure remain unchanged. Unlike `--numeric-column`, `--require-numeric-column` enforces strict CSV validation and rejects invalid cells.
 
+### Sample larger CSV files (optional)
+
+By default, DataGuard analyzes every row. To limit retained data rows, use a positive integer `--sample-size N`:
+
+```bash
+python -m dataguard quality examples/reference.csv --sample-size 4 --sample-seed 123
+python -m dataguard drift examples/reference.csv examples/current.csv --sample-size 4 --sample-seed 123 --schema examples/schema.json
+```
+
+Reservoir sampling reads the entire CSV, retains at most `N` rows per input, and selects uniformly without replacement. Files with at most `N` data rows are retained in full, including header-only files (zero rows). All CSV parsing and requested schema checks still apply to every row, even rows not selected. This bounds retained rows, not total process memory or reading time.
+
+The optional integer `--sample-seed` defaults to 0; it requires `--sample-size`. Use the same seed, input and Python version to reproduce results. In drift mode the same seed is used separately for both files (equal-length files select the same row positions). Selected rows are returned in original file order.
+
+Sampled CLI reports add a `sampling` object with `method`, `max_rows` and `seed`. Row counts, duplicates, unique counts, missingness, inferred types, numeric summaries and drift scores describe only the retained sample, not the full dataset. Rare labels or anomalies may be missed; sampling can change inferred types, bins and drift flags. Use full-data analysis when exact results are required. Without sampling, the original reports are unchanged.
+
 ## Python API
 
 ```python
@@ -163,6 +179,17 @@ print(compare(*reference, *current, extra_missing_tokens=extra,
 
 The `read_csv` range mapping uses exact header names and `(minimum, maximum)` pairs with `None` for one unbounded side. The `nonmissing_columns` argument accepts a single exact name or an iterable of names. The `allowed_values` mapping takes exact column names and a string or iterable of strings for each; empty sets and missing-token labels are invalid. Failed validation raises `ValueError`.
 
+For bounded-memory CSV sampling through the API:
+
+```python
+from dataguard import analyze, read_csv
+
+fields, rows = read_csv("examples/reference.csv", sample_size=4, sample_seed=123)
+print(analyze(fields, rows))
+```
+
+The Python reader returns the original `(fields, rows)` structure with at most the specified number of rows. The caller must track the sampling settings; `analyze` and `compare` only see the rows they receive and do not add CLI sampling metadata.
+
 ## Interpretation
 
 Features inferred or explicitly declared as numeric in the reference dataset use reference-based approximate quantile bins; categorical features use the union of observed category labels. Both are compared using Jensen–Shannon divergence (base 2), which has a range of 0–1. A score of zero means identical binned distributions; higher scores indicate a greater discrepancy. A user-configurable threshold (default 0.1) flags scores above it. This is a descriptive heuristic, not a statistical significance test or a universal recommendation.
@@ -171,7 +198,7 @@ Missing values (empty strings, NA, N/A, null, none, nan, and any extra configure
 
 ## Limitations
 
-This initial release loads CSV files into memory. Inferred types may be unsuitable for numeric IDs or mixed-type columns; explicit overrides are available, but users must select types appropriate to their data. Categorical high-cardinality data may produce noisy scores. Binning can hide fine-grained numeric shifts, and sample size is not modeled. It does not measure model accuracy or detect concept drift. Outputs should be interpreted alongside domain knowledge and sample sizes.
+By default this release loads CSV files into memory; optional reservoir sampling limits retained rows but does not compute exact streaming statistics. Inferred types may be unsuitable for numeric IDs or mixed-type columns; explicit overrides are available, but users must select types appropriate to their data. Categorical high-cardinality data may produce noisy scores. Binning can hide fine-grained numeric shifts, and sample size is not modeled. It does not measure model accuracy or detect concept drift. Outputs should be interpreted alongside domain knowledge and sample sizes.
 
 ## Testing
 

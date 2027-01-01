@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import math
+import random
 from bisect import bisect_right
 from collections import Counter
 from pathlib import Path
@@ -79,6 +80,8 @@ def read_csv(
     numeric_ranges: Mapping[str, tuple[float | None, float | None]] | None = None,
     nonmissing_columns: Iterable[str] = (),
     allowed_values: Mapping[str, Iterable[str]] | None = None,
+    sample_size: int | None = None,
+    sample_seed: int = 0,
 ) -> tuple[list[str], list[dict]]:
     """Read a well-formed UTF-8 CSV with optional column validation.
 
@@ -93,7 +96,16 @@ def read_csv(
     nonmissing cells in a per-column set of trimmed, case-sensitive strings.
     Extra missing tokens extend the standard set for all validation; raw CSV
     cell values are returned unchanged.
+    When sample_size is a positive integer, retain at most that many data rows
+    using uniform reservoir sampling without replacement, in file order.
+    Every row is still parsed and validated; sample_seed makes selection
+    reproducible and is ignored when no sampling is requested.
     """
+    if sample_size is not None and (type(sample_size) is not int or sample_size <= 0):
+        raise ValueError("sample_size must be a positive integer")
+    if type(sample_seed) is not int:
+        raise ValueError("sample_seed must be an integer")
+    rng = random.Random(sample_seed) if sample_size is not None else None
     missing_tokens = _missing_tokens(extra_missing_tokens)
     ranges = _numeric_ranges(numeric_ranges)
     allowed = _allowed_values(allowed_values, missing_tokens)
@@ -120,7 +132,8 @@ def read_csv(
                 names = ", ".join(repr(name) for name in missing)
                 raise ValueError(f"{path}: missing required columns: {names}")
             rows = []
-            for row in reader:
+            positions = []
+            for count, row in enumerate(reader, 1):
                 if None in row or any(value is None for value in row.values()):
                     raise ValueError(f"{path}: inconsistent field count at line {reader.line_num}")
                 for name in nonmissing:
@@ -149,7 +162,19 @@ def read_csv(
                     if not _missing(value, missing_tokens) and value.strip() not in labels:
                         raise ValueError(f"{path}: column {name!r} contains a disallowed value "
                                          f"at line {reader.line_num}")
-                rows.append(row)
+                if sample_size is None:
+                    rows.append(row)
+                elif count <= sample_size:
+                    rows.append(row)
+                    positions.append(count)
+                else:
+                    # Each of the count observed rows has equal selection probability.
+                    index = rng.randrange(count)
+                    if index < sample_size:
+                        rows[index] = row
+                        positions[index] = count
+            if sample_size is not None:
+                rows = [row for _, row in sorted(zip(positions, rows), key=lambda item: item[0])]
             return fields, rows
         except csv.Error as exc:
             # Do not silently combine records on an invalid quoted field or

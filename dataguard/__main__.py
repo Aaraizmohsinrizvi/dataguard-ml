@@ -37,6 +37,10 @@ def main() -> int:
     drift.add_argument("--threshold", type=float, default=0.1)
     for cmd in (quality, drift):
         cmd.add_argument("--output", type=Path, help="Write JSON to a file")
+        cmd.add_argument("--sample-size", type=int, metavar="N",
+                         help="Analyze at most N randomly sampled rows per CSV (all rows still validated)")
+        cmd.add_argument("--sample-seed", type=int, default=None, metavar="SEED",
+                         help="Random seed for sampling (default: 0; requires --sample-size)")
         cmd.add_argument("--schema", type=Path,
                          help="Load validation rules from JSON instead of individual validation flags")
         cmd.add_argument("--require-column", action="append", default=[], metavar="NAME",
@@ -72,19 +76,27 @@ def main() -> int:
                 raise ValueError("--schema cannot be combined with individual validation or missing-token flags")
             validation = load_schema(args.schema)
         missing_tokens = validation.get("extra_missing_tokens", [])
+        if args.sample_seed is not None and args.sample_size is None:
+            raise ValueError("--sample-seed requires --sample-size")
+        sampling = {"sample_size": args.sample_size,
+                    "sample_seed": args.sample_seed if args.sample_seed is not None else 0}
+        read_options = {**validation, **sampling}
         if args.command == "quality":
-            result = analyze(*read_csv(args.csv, **validation),
+            result = analyze(*read_csv(args.csv, **read_options),
                              extra_missing_tokens=missing_tokens,
                              categorical_columns=args.categorical_column,
                              numeric_columns=args.numeric_column)
         else:
-            reference = read_csv(args.reference, **validation)
-            current = read_csv(args.current, **validation)
+            reference = read_csv(args.reference, **read_options)
+            current = read_csv(args.current, **read_options)
             result = compare(*reference, *current,
                              bins=args.bins, threshold=args.threshold,
                              extra_missing_tokens=missing_tokens,
                              categorical_columns=args.categorical_column,
                              numeric_columns=args.numeric_column)
+        if args.sample_size is not None:
+            result["sampling"] = {"method": "reservoir", "max_rows": args.sample_size,
+                                  "seed": sampling["sample_seed"]}
         report = json.dumps(result, indent=2, allow_nan=False) + "\n"
         if args.output:
             args.output.write_text(report, encoding="utf-8")

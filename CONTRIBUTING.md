@@ -13,7 +13,7 @@ Avoid sharing private, proprietary or personally identifiable datasets. Use synt
 - [x] Configurable additional missing-value tokens
 - [x] Explicit numeric and categorical feature-type overrides
 - [ ] Optional CSV schema validation (required-column presence, nonmissing-value, finite numeric-value, inclusive numeric-range and allowed-label checks and reusable JSON configuration implemented; other constraints planned)
-- [ ] Sampling and streaming support for larger files
+- [ ] Sampling and streaming support for larger files (bounded reservoir sampling implemented; exact streaming statistics planned)
 - [ ] Additional numeric drift measures and comparison guidance
 
 The remaining work listed above is proposed, not implemented.
