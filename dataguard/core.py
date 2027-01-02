@@ -198,6 +198,18 @@ def _nonmissing(rows: list[Row], field: str, missing_tokens: set[str]) -> list[s
     return [v.strip() for row in rows if not _missing(v := row.get(field), missing_tokens)]
 
 
+def _classify(
+    values: list[str], *, categorical: bool, numeric: bool,
+) -> tuple[str, list[float | None]]:
+    """Resolve the column type and reuse parsed numbers for numeric columns."""
+    if categorical:
+        return "categorical", []
+    numbers = [_number(value) for value in values]
+    if numeric or (numbers and all(number is not None for number in numbers)):
+        return "numeric", numbers
+    return ("categorical" if values else "unknown"), []
+
+
 def _ratio(n: int, total: int) -> float:
     return n / total if total else 0.0
 
@@ -261,17 +273,16 @@ def _analyze(fields: list[str], rows: list[Row], missing_tokens: set[str],
     columns = {}
     for field in fields:
         vals = _nonmissing(rows, field, missing_tokens)
-        categorical = field in categorical_columns
-        nums = [] if categorical else [_number(v) for v in vals]
         forced_numeric = field in numeric_columns
-        numeric = forced_numeric or (bool(nums) and all(n is not None for n in nums))
+        dtype, nums = _classify(vals, categorical=field in categorical_columns,
+                                numeric=forced_numeric)
         item = {
-            "type": "numeric" if numeric else "categorical" if categorical or vals else "unknown",
+            "type": dtype,
             "missing_count": len(rows) - len(vals),
             "missing_rate": _ratio(len(rows) - len(vals), len(rows)),
             "unique_count": len(set(vals)),
         }
-        if numeric:
+        if dtype == "numeric":
             valid = [n for n in nums if n is not None]
             if valid:
                 item.update(min=min(valid), median=_finite_median(valid), max=max(valid))
@@ -356,32 +367,33 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
     rr, cr = list(reference_rows), list(current_rows)
     missing_tokens = _missing_tokens(extra_missing_tokens)
     categorical, numeric = _type_overrides(rf, categorical_columns, numeric_columns)
-    ref_quality = _analyze(rf, rr, missing_tokens, categorical, numeric)
-    cur_quality = _analyze(cf, cr, missing_tokens, categorical, numeric)
+    # Drift needs shared-column distributions, not the full quality reports
+    # (which calculate distinct rows, unique values, medians, etc.).
     scores = {}
     for field in rf:
         if field not in cf:
             continue
         left = _nonmissing(rr, field, missing_tokens)
         right = _nonmissing(cr, field, missing_tokens)
-        dtype = ref_quality["columns"][field]["type"]
-        invalid = 0
+        dtype, numbers = _classify(left, categorical=field in categorical,
+                                   numeric=field in numeric)
+        invalid = ref_invalid = 0
         if dtype == "numeric":
-            a = [_number(v) for v in left]
-            b = [_number(v) for v in right]
-            invalid = sum(v is None for v in b)
-            valid_reference = [v for v in a if v is not None]
+            valid_reference = [v for v in numbers if v is not None]
+            valid_current = [n for v in right if (n := _number(v)) is not None]
+            ref_invalid = len(left) - len(valid_reference)
+            invalid = len(right) - len(valid_current)
             edges = _numeric_bins(valid_reference, bins)
             score = _js(_numeric_hist(valid_reference, edges),
-                        _numeric_hist([v for v in b if v is not None], edges))
+                        _numeric_hist(valid_current, edges))
         elif dtype == "categorical":
             a, b = Counter(left), Counter(right)
             labels = sorted(a.keys() | b.keys())
             score = _js([a[k] for k in labels], [b[k] for k in labels])
         else:
             score = None
-        ref_missing = ref_quality["columns"][field]["missing_rate"]
-        cur_missing = cur_quality["columns"][field]["missing_rate"]
+        ref_missing = _ratio(len(rr) - len(left), len(rr))
+        cur_missing = _ratio(len(cr) - len(right), len(cr))
         scores[field] = {
             "reference_type": dtype,
             "js_divergence": score,
@@ -394,8 +406,8 @@ def compare(reference_fields: Iterable[str], reference_rows: Iterable[Row],
         }
         if field in numeric:
             scores[field].update(
-                reference_invalid_numeric_count=ref_quality["columns"][field]["invalid_numeric_count"],
-                reference_invalid_numeric_rate=ref_quality["columns"][field]["invalid_numeric_rate"],
+                reference_invalid_numeric_count=ref_invalid,
+                reference_invalid_numeric_rate=_ratio(ref_invalid, len(rr)),
             )
     return {
         "method": "jensen_shannon_divergence_bits",

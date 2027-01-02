@@ -194,6 +194,8 @@ The Python reader returns the original `(fields, rows)` structure with at most t
 
 Features inferred or explicitly declared as numeric in the reference dataset use reference-based approximate quantile bins; categorical features use the union of observed category labels. Both are compared using Jensen–Shannon divergence (base 2), which has a range of 0–1. A score of zero means identical binned distributions; higher scores indicate a greater discrepancy. A user-configurable threshold (default 0.1) flags scores above it. This is a descriptive heuristic, not a statistical significance test or a universal recommendation.
 
+Drift analysis calculates only the statistics needed to compare shared columns; it does not compute full quality summaries for each input. Run the separate `quality` command for duplicate counts, unique counts and numeric summaries such as medians.
+
 Missing values (empty strings, NA, N/A, null, none, nan, and any extra configured tokens, ignoring case) are excluded from distributions and tracked separately. Reference-numeric columns report invalid current values separately; explicit numeric overrides also report invalid reference values. When either sample has no usable values, the drift result is null. Schema changes are reported explicitly.
 
 ## Limitations
